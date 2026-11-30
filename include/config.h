@@ -29,8 +29,14 @@
 #define AP_SSID "mochi-dasai"
 #define AP_PASS "mochi1234"
 
+// Daya pancar hotspot. 19 dBm pernah bikin drop USB; 13 dBm juga membuat
+// beacon tidak keluar di board ini. 8,5 dBm yang stabil.
+#define AP_TX_POWER WIFI_POWER_8_5dBm
+
 // 1 = hanya hotspot ESP32 (tanpa internet; jam ikut waktu HP lewat browser)
 // 0 = hotspot ESP32 + tetap mencoba nyambung ke WiFi rumah (dapat jam & cuaca)
+// Catatan: board ini butuh WIFI_AP_STA supaya radio AP aktif; AP-only justru
+// tidak memancar. wifiTask() hanya mencoba STA sekali saat boot (tanpa retry).
 #define AP_ONLY 0
 
 // ---------------- Zona waktu ----------------

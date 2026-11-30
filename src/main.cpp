@@ -527,29 +527,22 @@ static void findAp() {
 
 static void wifiTask() {
   if (AP_ONLY) return;                 // mode hotspot saja: tidak perlu router
-  static uint32_t lastTry = 0;
-  static uint8_t  tries   = 0;
-  static bool     started = false;
+  static bool tried = false;
 
   if (WiFi.status() == WL_CONNECTED) return;
-  uint32_t now = millis();
-  if (started && now - lastTry < 15000) return;
-  started = true;
-  lastTry = now;
-  tries++;
+  // Satu percobaan saat boot. Retry/auto-reconnect membuat STA terus
+  // "connecting" dan beacon hotspot ikut hilang dari HP/laptop.
+  if (tried) return;
+  tried = true;
 
-  Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", WIFI_SSID, tries);
-  if (tries > 1) {
-    WiFi.disconnect();
-    delay(150);
-  }
-  if (tries == 1) findAp();
+  Serial.printf("[wifi] menyambung ke \"%s\" (1x, tanpa retry)...\n", WIFI_SSID);
+  WiFi.setAutoReconnect(false);
+  findAp();
 
   if (wifiHaveAp) WiFi.begin(WIFI_SSID, WIFI_PASS, wifiChannel, wifiBssid, true);
   else            WiFi.begin(WIFI_SSID, WIFI_PASS);
 
-  if (tries == 6)
-    Serial.println("[wifi] masih gagal -> coba hotspot HP (2.4 GHz) & hapus NVS");
+  Serial.println("[wifi] gagalnya tidak di-retry supaya hotspot tetap stabil");
 }
 
 static void timeTask() {
@@ -1862,6 +1855,23 @@ a{color:#3ddc97}
 <button id=next>Layar berikutnya</button>
 <button class=alt id=refresh>Refresh cuaca + jam</button>
 <button class=alt id=clear>Hapus semua notif</button>
+<h3>menu OLED dari HP <span id=menuNow>-</span></h3>
+<p style="font-size:12px;color:#888;margin:0 0 6px">
+  Sama seperti tombol <b>tahan</b> di mochi. Menu otomatis tutup setelah
+  12 detik tanpa input. Buka dulu, lalu sorot &amp; pilih — atau langsung tekan
+  salah satu item di bawah.
+</p>
+<button onclick="menuCmd('open=1')">Buka menu di OLED</button>
+<button class=alt onclick="menuCmd('prev=1')">▲ Sebelumnya</button>
+<button class=alt onclick="menuCmd('next=1')">▼ Berikutnya</button>
+<button class=alt onclick="menuCmd('select=1')">Pilih yang tersorot</button>
+<button class=alt onclick="menuCmd('pick=0')">Jam</button>
+<button class=alt onclick="menuCmd('pick=1')">Cuaca</button>
+<button class=alt onclick="menuCmd('pick=2')">Navigasi</button>
+<button class=alt onclick="menuCmd('pick=3')">Notif</button>
+<button class=alt onclick="menuCmd('pick=4')">Ubah mood</button>
+<button class=alt onclick="menuCmd('pick=5')">Kasih makan</button>
+<button class=alt onclick="menuCmd('pick=6')">Tutup menu</button>
 <h3>jam <span id=jamNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
   Tanpa WiFi rumah, sambung HP ke hotspot <b>mochi-dasai</b> lalu buka
@@ -1980,7 +1990,12 @@ a{color:#3ddc97}
 <p><a href="/maps">Peta lokasi live (Google Maps)</a> &middot; <a href="/api/status">/api/status</a></p>
 <script>
 const $=id=>document.getElementById(id);
-function upd(){fetch('/api/status').then(r=>r.json()).then(s=>{$('now').textContent='- '+s.screen;$('moodNow').textContent='- '+s.mood})}
+function upd(){fetch('/api/status').then(r=>r.json()).then(s=>{
+  $('now').textContent='- '+s.screen;
+  $('moodNow').textContent='- '+s.mood;
+  $('menuNow').textContent=s.menu ? '- '+s.menu : '- tutup';
+})}
+function menuCmd(q){fetch('/menu?'+q).then(r=>r.json()).then(()=>upd())}
 function locUpd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   $('locNow').textContent=Number(s.wx_lat).toFixed(4)+', '+Number(s.wx_lon).toFixed(4);
   $('geoSrc').textContent='Sumber: '+s.wx_src;
@@ -2663,6 +2678,79 @@ static void setupWeb() {
     web.send(200, "application/json", "{\"ok\":true}");
   });
 
+  // ---- menu OLED dari HP (sama seperti tombol tahan di mochi) ----
+  // /menu?open=1      buka menu di item pertama
+  // /menu?next=1      sorot item berikutnya
+  // /menu?prev=1      sorot item sebelumnya
+  // /menu?select=1    jalankan item yang sedang tersorot
+  // /menu?pick=3      langsung buka + jalankan item (index atau nama)
+  // /menu?close=1     tutup menu, kembali ke wajah
+  web.on("/menu", HTTP_GET, []() {
+    bool done = true;
+    if (web.hasArg("open")) {
+      openMenu();
+    } else if (web.hasArg("prev")) {
+      if (screen != SCR_MENU) openMenu();
+      else menuIndex = (menuIndex - 1 + MENU_COUNT) % MENU_COUNT;
+      lastInput = millis();
+    } else if (web.hasArg("next")) {
+      if (screen != SCR_MENU) openMenu();
+      else menuIndex = (menuIndex + 1) % MENU_COUNT;
+      lastInput = millis();
+    } else if (web.hasArg("select")) {
+      if (screen != SCR_MENU) openMenu();
+      else onMenuSelect();
+    } else if (web.hasArg("close")) {
+      goFace();
+    } else if (web.hasArg("pick")) {
+      String s = web.arg("pick");
+      s.trim();
+      int idx = -1;
+      if (s.length() && s[0] >= '0' && s[0] <= '9') {
+        idx = s.toInt();
+      } else {
+        static const char* keys[MENU_COUNT] = {
+          "jam", "cuaca", "navigasi", "notif", "ubah mood", "kasih makan", "tutup"
+        };
+        for (int i = 0; i < MENU_COUNT; ++i) {
+          if (s.equalsIgnoreCase(keys[i]) || s.equalsIgnoreCase(MENU_LABEL[i])) {
+            idx = i; break;
+          }
+        }
+        if (idx < 0) {                       // alias singkat
+          if      (s == "clock")        idx = MENU_CLOCK;
+          else if (s == "weather")      idx = MENU_WEATHER;
+          else if (s == "nav" || s == "gps")  idx = MENU_NAV;
+          else if (s == "notification" || s == "notifikasi") idx = MENU_NOTIF;
+          else if (s == "mood")         idx = MENU_MOOD;
+          else if (s == "feed")         idx = MENU_FEED;
+          else if (s == "close")        idx = MENU_CLOSE;
+        }
+      }
+      if (idx >= 0 && idx < MENU_COUNT) {
+        screen = SCR_MENU;
+        menuIndex = idx;
+        onMenuSelect();                      // langsung jalan, seperti tahan di OLED
+      } else {
+        done = false;
+      }
+    } else {
+      done = false;
+    }
+
+    if (!done) {
+      web.send(400, "application/json", "{\"ok\":false,\"err\":\"perintah menu tidak dikenal\"}");
+      return;
+    }
+    Serial.printf("[web] menu -> %s%s%s\n", SCREEN_NAME[screen],
+                  screen == SCR_MENU ? " / " : "",
+                  screen == SCR_MENU ? MENU_LABEL[menuIndex] : "");
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"screen\":\"%s\",\"menu_index\":%d}",
+             SCREEN_NAME[screen], screen == SCR_MENU ? menuIndex : -1);
+    web.send(200, "application/json", out);
+  });
+
   // ---- navigasi belokan: /nav?kind=left&dist=200&road=Jl.%20Sudirman
   web.on("/nav", HTTP_GET, []() {
     String k = web.arg("kind");
@@ -2803,6 +2891,8 @@ static void setupWeb() {
     doc["heap"]     = ESP.getFreeHeap();
     doc["screen"]   = SCREEN_NAME[screen];
     doc["mood"]     = moodName(mood);
+    doc["menu"]       = screen == SCR_MENU ? MENU_LABEL[menuIndex] : "";
+    doc["menu_index"] = screen == SCR_MENU ? menuIndex : -1;
     doc["clock_src"] = clockSrcName();   // ntp | hp | pc | -
     {
       struct tm ct;
@@ -2962,14 +3052,14 @@ void setup() {
 
   // Turunkan daya pancar SEBELUM AP start. Di board Super Mini, 19 dBm bikin
   // arus puncak WiFi tinggi -> catu USB drop -> hotspot hilang sendiri.
-  esp_err_t e1 = esp_wifi_set_max_tx_power((int8_t)WIFI_POWER_8_5dBm);
+  esp_err_t e1 = esp_wifi_set_max_tx_power((int8_t)AP_TX_POWER);
   Serial.printf("[ap] set tx (sebelum AP) = 0x%x %s\n", (int)e1, esp_err_to_name(e1));
 
-  if (strlen(AP_PASS) >= 8) apOk = WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
+  if (strlen(AP_PASS) >= 8) apOk = WiFi.softAP(AP_SSID, AP_PASS, 11, false, 4);
   else                      apOk = WiFi.softAP(AP_SSID);
 
   // Set ulang setelah AP start (driver bisa menimpa saat start).
-  esp_err_t e2 = esp_wifi_set_max_tx_power((int8_t)WIFI_POWER_8_5dBm);
+  esp_err_t e2 = esp_wifi_set_max_tx_power((int8_t)AP_TX_POWER);
   esp_wifi_set_ps(WIFI_PS_NONE);       // jangan sleep, beacon tetap teratur
   int8_t txNow = 0;
   esp_err_t e3 = esp_wifi_get_max_tx_power(&txNow);
@@ -2996,7 +3086,7 @@ void setup() {
   }
 
   if (!AP_ONLY) {
-    WiFi.setAutoReconnect(true);
+    WiFi.setAutoReconnect(false);   // reconnect diatur wifiTask() dengan jeda
     WiFi.onEvent(onWifiEvent);
   }
 
@@ -3071,10 +3161,10 @@ void loop() {
         Serial.println("[ap] hotspot mati, hidupkan ulang...");
         WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
         apOk = (strlen(AP_PASS) >= 8)
-                 ? WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4)
+                 ? WiFi.softAP(AP_SSID, AP_PASS, 11, false, 4)
                  : WiFi.softAP(AP_SSID);
-        esp_wifi_set_max_tx_power((int8_t)WIFI_POWER_8_5dBm);
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        // Daya sudah diatur saat boot. Jangan panggil esp_wifi_set_max_tx_power()
+        // di sini: saat STA sedang connecting ESP-IDF menolak dan error.
         Serial.printf("[ap] ulang softAP=%d ch%d\n", (int)apOk, WiFi.channel());
       }
     }

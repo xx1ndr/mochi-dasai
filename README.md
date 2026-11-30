@@ -233,12 +233,13 @@ terakhir diam-diam mengubah TZ jadi UTC sehingga jam tampil 7 jam lebih awal
 
 ### Kenapa cuaca butuh WiFi/internet
 
-Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet — WiFi
-rumah atau WiFi lain yang bisa internet. `AP_ONLY` sudah `0`, jadi ESP32 jadi
-hotspot **dan** ikut WiFi sekaligus; isi `WIFI_SSID`/`WIFI_PASS` di
-`include/config_local.h` dengan WiFi 2.4 GHz yang dipakai PC bridge. Tanpa
-internet, data terakhir tetap tampil tetapi **tidak diperbarui**, dan Telegram
-tidak jalan. Jam berbeda: jam bisa dari HP lewat hotspot tanpa internet.
+Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet.
+Hotspot `mochi-dasai` selalu aktif di channel 11 dengan daya 8,5 dBm (13 dBm
+membuat beacon tidak keluar di board ini). WiFi rumah hanya dicoba **sekali**
+saat boot tanpa retry/auto-reconnect, supaya STA yang gagal tidak mengganggu
+beacon. Kalau router menolak, cuaca tidak diperbarui — kirim dari PC lewat
+serial `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan
+dari HP lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
 
 ### Kontrol sensor sentuh & konfigurasi
 
@@ -250,12 +251,24 @@ Sensor TTP223 sudah diaktifkan di `include/config.h`:
 | `BTN_ACTIVE` | `HIGH` | TTP223 aktif HIGH (tombol ke GND → ubah ke `LOW`) |
 | `AUTO_ROTATE_MS` | `0` | `0` = mati (disarankan supaya tidak bertabrakan dengan menu) |
 | `HUNGER_SEC` | `3600` | detik sampai mochi lapar setelah terakhir makan |
-| `AP_ONLY` | `0` | hotspot + STA, supaya bridge WA di PC bisa mengirim notif lewat IP LAN |
+| `AP_ONLY` | `0` | hotspot + STA, tetapi STA hanya dicoba sekali saat boot (tanpa retry) |
 
 Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 
+**Menu OLED lewat HP** — buka `http://192.168.4.1`, lalu bagian
+**menu OLED dari HP**. Tombol **Buka menu di OLED** sama seperti menahan
+sensor ±0,7 detik; **▲/▼** memindah sorotan dan **Pilih yang tersorot**
+menjalankannya. Bisa juga langsung menekan salah satu item (Jam, Cuaca,
+Navigasi, Notif, Ubah mood, Kasih makan, Tutup) tanpa perlu menyorot dulu.
+Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
+
 | Endpoint | Fungsi |
 |---|---|
+| `/menu?open=1` | buka menu OLED di item pertama |
+| `/menu?next=1` / `/menu?prev=1` | sorot item berikutnya / sebelumnya |
+| `/menu?select=1` | jalankan item yang sedang tersorot |
+| `/menu?pick=3` atau `/menu?pick=notif` | langsung buka + jalankan item (index 0–6 atau nama) |
+| `/menu?close=1` | tutup menu, kembali ke wajah |
 | `/next` | pindah ke layar berikutnya |
 | `/refresh` | ambil ulang cuaca + sinkron jam (NTP, zona waktu tetap WIB) |
 | `/time?epoch=...` | set jam dari HP (epoch detik); dikirim otomatis oleh browser, juga dipakai tombol **Set jam dari HP sekarang** |
@@ -267,7 +280,7 @@ Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
 | `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
-| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, dll |
+| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |
@@ -462,15 +475,15 @@ Catatan:
 | OLED blank | alamat I2C (0x3C/0x3D), SDA/SCL tertukar, pin di `config.h` |
 | OLED bergeser/noise | layar pakai driver SH1106 -> set `OLED_SH1106 1` |
 | OLED garis-garis acak | cek `/face?frame=45`: kalau tetap rusak, masalah kabel/I2C (turunkan `Wire.setClock` ke `100000`) |
-| Hotspot muncul sebentar lalu hilang | daya USB kurang: pakai kabel pendek/adaptor 5V 1A; firmware sudah memakai TX 8.5 dBm + watchdog AP |
+| Hotspot muncul sebentar lalu hilang | dicek: tx 13 dBm membuat beacon tidak keluar; pakai 8,5 dBm. STA juga hanya dicoba sekali. Kalau masih hilang, cek catu USB |
 | Board tidak terdeteksi | kabel USB data (bukan charge-only), tahan BOOT saat upload |
 | Jam `--:--` | buka `http://192.168.4.1` di HP yang tersambung hotspot `mochi-dasai`, atau tekan **Set jam dari HP sekarang**; cek `clock_src` di `/api/status` |
-| Cuaca kosong | butuh internet untuk Open-Meteo: set `AP_ONLY 0` + isi WiFi router yang bisa internet |
+| Cuaca kosong | WiFi rumah ditolak/putus; kirim cuaca dari PC lewat serial `W<temp>\|<rh>\|...`, atau perbaiki kredensial router di `config_local.h` |
 | Lokasi kosong | kirim lokasi HP lewat `/location?src=hp` (butuh HTTPS), biarkan pakai geolokasi IP, atau isi manual `/location?lat=...&lon=...` |
 | Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, cek Serial `[tg]` |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |
-| Hotspot muncul lalu hilang | kabel USB/catu daya lemah; firmware membatasi tx 8,5 dBm dan menyalakan ulang AP otomatis. Cek log `[ap]` di Serial Monitor |
+| Hotspot muncul lalu hilang | cek log `[ap]`/`[wifi]` di Serial. Penyebab dulu: retry WiFi rumah + tx 13 dBm. Sekarang STA sekali coba + tx 8,5 dBm + watchdog AP |
 | Wajah jadi garis-garis | buka `http://192.168.4.1/face?frame=45` — kalau tetap garis, cek kabel SDA/SCL; kalau normal, masalahnya di transisi frame |
 
 ---
@@ -572,10 +585,9 @@ Tanpa rute otomatis, panah bisa dikirim satu per satu dari HP:
 http://192.168.4.1/nav?kind=left&dist=200&road=Jl.%20Sudirman
 ```
 
-> Alamat: `192.168.4.1` saat ESP32 masuk AP fallback `mochi-dasai`
-> (password `mochi1234`) — HP/PC harus tersambung ke hotspot ini. Kalau ESP32
-> berhasil join WiFi `WiFi rumah`, pakai IP LAN yang tampil di layar sistem
-> (`ip ...`) atau di `/api/status`, misalnya `http://192.168.1.8/`.
+> Alamat: `192.168.4.1` — HP/PC harus tersambung ke hotspot `mochi-dasai`
+> (password `mochi1234`, channel 11). Alamat LAN (`192.168.1.x`) hanya muncul
+> kalau ESP berhasil join WiFi rumah saat boot.
 
 | Parameter | Isi |
 |---|---|
