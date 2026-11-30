@@ -527,22 +527,28 @@ static void findAp() {
 
 static void wifiTask() {
   if (AP_ONLY) return;                 // mode hotspot saja: tidak perlu router
-  static bool tried = false;
+  static uint32_t lastTry = 0;
+  static uint8_t  tries   = 0;
 
-  if (WiFi.status() == WL_CONNECTED) return;
-  // Satu percobaan saat boot. Retry/auto-reconnect membuat STA terus
-  // "connecting" dan beacon hotspot ikut hilang dari HP/laptop.
-  if (tried) return;
-  tried = true;
+  if (WiFi.status() == WL_CONNECTED) { tries = 0; return; }
+  // Retry terbatas (auto-reconnect driver dimatikan). Setelah 6 gagal, jeda
+  // 10 menit supaya beacon hotspot tidak terganggu terus-menerus.
+  uint32_t now = millis();
+  uint32_t interval = (tries < 6) ? 10000UL : 600000UL;
+  if (lastTry && now - lastTry < interval) return;
+  lastTry = now;
+  tries++;
 
-  Serial.printf("[wifi] menyambung ke \"%s\" (1x, tanpa retry)...\n", WIFI_SSID);
+  Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", WIFI_SSID, tries);
   WiFi.setAutoReconnect(false);
-  findAp();
+  if (tries == 1) findAp();
 
-  if (wifiHaveAp) WiFi.begin(WIFI_SSID, WIFI_PASS, wifiChannel, wifiBssid, true);
-  else            WiFi.begin(WIFI_SSID, WIFI_PASS);
+  // Sambung biasa. Mematok channel+BSSID/hidden pernah membuat driver
+  // menggantung di "connecting" tanpa event apa pun.
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
-  Serial.println("[wifi] gagalnya tidak di-retry supaya hotspot tetap stabil");
+  if (tries == 6)
+    Serial.println("[wifi] 6x gagal -> jeda 10 menit, hotspot tetap jalan");
 }
 
 static void timeTask() {
@@ -785,28 +791,67 @@ static void setTelegramToken(const char* tok) {
   Serial.printf("[tg] token disimpan (%zu char)\n", n);
 }
 
+// GET HTTPS mentah. HTTPClient sering gagal -1/-2 pada api.telegram.org
+// (IPv6/reuse/redirect), jadi TLS-nya dipegang langsung di sini.
+static bool tgRawGet(WiFiClientSecure& tls, const String& path, String& body) {
+  IPAddress ip;
+  if (WiFi.hostByName("api.telegram.org", ip) != 1) {
+    Serial.println("[tg] dns gagal");
+    return false;
+  }
+  int rc = tls.connect(ip, 443, "api.telegram.org", nullptr, nullptr, nullptr);
+  Serial.printf("[tg] ip=%s connect=%d\n", ip.toString().c_str(), rc);
+  if (rc != 1) {
+    tls.stop();
+    return false;
+  }
+
+  String req = "GET " + path + " HTTP/1.1\r\n"
+               "Host: api.telegram.org\r\n"
+               "User-Agent: mochi-dasai\r\n"
+               "Connection: close\r\n\r\n";
+  size_t sent = tls.write((const uint8_t*)req.c_str(), req.length());
+  Serial.printf("[tg] kirim=%u/%u\n", (unsigned)sent, (unsigned)req.length());
+  if (sent != req.length()) {
+    tls.stop();
+    return false;
+  }
+
+  String line = tls.readStringUntil('\n');   // HTTP/1.1 200 OK
+  int code = 0;
+  int sp = line.indexOf(' ');
+  if (sp > 0) code = line.substring(sp + 1).toInt();
+  for (int i = 0; i < 50; ++i) {              // lewati header
+    line = tls.readStringUntil('\n');
+    if (line.length() == 0 || line == "\r") break;
+  }
+  body = tls.readString();
+  tls.stop();
+  Serial.printf("[tg] http=%d body=%u\n", code, (unsigned)body.length());
+  return code == 200;
+}
+
 /*
- *  Long polling ringan: tiap 4 detik tanya getUpdates (timeout=0, koneksi
- *  TLS dipakai ulang). Saat pertama kali connect, tumpukan update lama
- *  dibuang supaya inbox tidak dibanjiri pesan 24 jam terakhir.
+ *  Polling ringan: tiap 15 detik tanya getUpdates (timeout=0). Handshake TLS
+ *  di board ini memakan beberapa detik, jadi 4 detik bikin webserver kelaparan.
+ *  Saat pertama kali connect, update lama dibuang supaya inbox tidak banjir.
  */
 static void telegramTask() {
   if (!telegramEnabled()) return;
   if (WiFi.status() != WL_CONNECTED) return;
 
   static uint32_t lastTry = 0;
-  static uint32_t wait    = 4000;
+  static uint32_t wait    = 15000;
   static long     offset  = 0;
   static bool     primed  = false;
   static WiFiClientSecure tls;
-  static HTTPClient http;
   static bool     tlsInit = false;
   static uint32_t seenGen = 0;
 
   if (seenGen != tgGen) {              // token baru -> buang state lama
     seenGen = tgGen;
-    offset = 0; primed = false; wait = 4000; lastTry = 0;
-    if (tlsInit) { http.end(); tls.stop(); }
+    offset = 0; primed = false; wait = 15000; lastTry = 0;
+    if (tlsInit) tls.stop();
     tlsInit = false;
   }
 
@@ -816,30 +861,22 @@ static void telegramTask() {
 
   if (!tlsInit) {
     tls.setInsecure();
-    http.setReuse(true);
-    http.setConnectTimeout(3000);
-    http.setTimeout(4000);
+    tls.setHandshakeTimeout(6000);
+    tls.setTimeout(3000);
     tlsInit = true;
   }
 
-  char url[200];
-  snprintf(url, sizeof(url),
-           "https://api.telegram.org/bot%s/getUpdates?timeout=0&limit=10&offset=%ld",
-           tgToken, primed ? offset : -1L);
-
-  if (!http.begin(tls, url)) return;
-  int code = http.GET();
-  if (code != HTTP_CODE_OK) {
-    http.end();
-    Serial.printf("[tg] HTTP %d\n", code);
-    if (code < 0) tlsInit = false;          // paksa handshake baru lain kali
-    wait = wait < 30000 ? wait * 2 : 60000; // backoff kalau server bermasalah
+  String path = String("/bot") + tgToken +
+                "/getUpdates?timeout=0&limit=10&offset=" +
+                String(primed ? offset : -1L);
+  String payload;
+  if (!tgRawGet(tls, path, payload)) {
+    Serial.println("[tg] HTTPS gagal");
+    tlsInit = false;
+    wait = wait < 30000 ? wait * 2 : 60000;
     return;
   }
-  wait = 4000;
-
-  String payload = http.getString();
-  http.end();
+  wait = 15000;
 
   JsonDocument doc;
   if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
@@ -881,6 +918,17 @@ static void telegramTask() {
     addNotification("TG", name, text);
   }
   primed = true;
+}
+
+// Poll di task terpisah: handshake TLS bisa makan beberapa detik. Kalau
+// dipanggil dari loop(), webserver dan OLED ikut tersendat saat polling.
+static bool tgTaskStarted = false;
+
+static void telegramPollingTask(void*) {
+  for (;;) {
+    telegramTask();                    // sendiri mengecek token + WiFi
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
 }
 
 // Posisi "fix" sekarang berarti ada lokasi dari HP/web atau IP publik.
@@ -3099,6 +3147,11 @@ void setup() {
   if (mqttEnabled()) mqtt.setServer(MQTT_HOST, MQTT_PORT);
 
   setupWeb();
+
+  // Task terpisah supaya TLS Telegram tidak memblokir webserver/OLED.
+  tgTaskStarted = (xTaskCreate(telegramPollingTask, "tg-poll", 10240,
+                               nullptr, 1, nullptr) == pdPASS);
+  Serial.printf("[tg] polling task=%s\n", tgTaskStarted ? "aktif" : "gagal");
 }
 
 void loop() {
@@ -3111,7 +3164,7 @@ void loop() {
   updateSerialInput();
   wifiTask();
   mqttTask();
-  telegramTask();
+  if (!tgTaskStarted) telegramTask();   // fallback kalau task gagal dibuat
   timeTask();
   updateHunger();
 #if AUTO_IP_GEO
@@ -3145,8 +3198,9 @@ void loop() {
     static uint32_t lastStat = 0;
     if (millis() - lastStat > 5000) {
       lastStat = millis();
-      Serial.printf("[stat] ap=%d ch%d klien=%d heap=%u frame=%lums byte=%u layar=%s\n",
-                    (int)apOk, WiFi.channel(), WiFi.softAPgetStationNum(),
+      Serial.printf("[stat] ap=%d ch%d sta=%d klien=%d heap=%u frame=%lums byte=%u layar=%s\n",
+                    (int)apOk, WiFi.channel(), (int)WiFi.status(),
+                    WiFi.softAPgetStationNum(),
                     (unsigned)ESP.getFreeHeap(), (unsigned long)frameMs,
                     (unsigned)frameBytes, SCREEN_NAME[screen]);
     }

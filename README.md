@@ -235,11 +235,14 @@ terakhir diam-diam mengubah TZ jadi UTC sehingga jam tampil 7 jam lebih awal
 
 Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet.
 Hotspot `mochi-dasai` selalu aktif di channel 11 dengan daya 8,5 dBm (13 dBm
-membuat beacon tidak keluar di board ini). WiFi rumah hanya dicoba **sekali**
-saat boot tanpa retry/auto-reconnect, supaya STA yang gagal tidak mengganggu
-beacon. Kalau router menolak, cuaca tidak diperbarui — kirim dari PC lewat
-serial `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan
-dari HP lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
+membuat beacon tidak keluar di board ini). WiFi rumah (`INDRA`) dicoba dengan
+retry terbatas: 6x tiap 10 detik, lalu jeda 10 menit. Auto-reconnect driver
+tetap dimatikan supaya STA tidak terus-menerus `connecting` dan mengganggu
+beacon. Penyebab lama gagal bukan password, tetapi `WiFi.begin(..., true)`
+(connectHidden) yang memaksa koneksi ke SSID tersembunyi. Kalau router tetap
+menolak, cuaca tidak diperbarui — kirim dari PC lewat serial
+`W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan dari HP
+lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
 
 ### Kontrol sensor sentuh & konfigurasi
 
@@ -251,7 +254,7 @@ Sensor TTP223 sudah diaktifkan di `include/config.h`:
 | `BTN_ACTIVE` | `HIGH` | TTP223 aktif HIGH (tombol ke GND → ubah ke `LOW`) |
 | `AUTO_ROTATE_MS` | `0` | `0` = mati (disarankan supaya tidak bertabrakan dengan menu) |
 | `HUNGER_SEC` | `3600` | detik sampai mochi lapar setelah terakhir makan |
-| `AP_ONLY` | `0` | hotspot + STA, tetapi STA hanya dicoba sekali saat boot (tanpa retry) |
+| `AP_ONLY` | `0` | hotspot + STA; retry WiFi rumah dibatasi 6x/10 detik lalu jeda 10 menit |
 
 Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 
@@ -458,8 +461,10 @@ Catatan:
   kalau ingin bot membaca semua pesan grup).
 - Saat boot, tumpukan update lama (maksimal 24 jam dari Telegram) dibuang,
   jadi inbox mulai bersih. Pesan yang datang setelah itu yang ditampilkan.
-- ESP32 tanya server tiap 4 detik (`getUpdates`, koneksi TLS dipakai ulang),
-  jadi tidak ada port forwarding / webhook yang perlu disetel.
+- ESP32 tanya server tiap 15 detik (`getUpdates`, timeout=0) dari task terpisah
+  supaya handshake TLS tidak memblokir webserver/OLED. TLS memakai IPv4 dengan
+  SNI/Host `api.telegram.org` (IPv6 sering ditolak di jaringan ini). Tidak ada
+  port forwarding/webhook yang perlu disetel.
 - Pesan lebih dari ~70 karakter dipotong di layar.
 - Kirim `#batt 85 1` ke bot untuk mengisi baterai iPhone di OLED
   (`1` = sedang mengisi). Ini jalur paling enak untuk sync otomatis dari
@@ -475,15 +480,15 @@ Catatan:
 | OLED blank | alamat I2C (0x3C/0x3D), SDA/SCL tertukar, pin di `config.h` |
 | OLED bergeser/noise | layar pakai driver SH1106 -> set `OLED_SH1106 1` |
 | OLED garis-garis acak | cek `/face?frame=45`: kalau tetap rusak, masalah kabel/I2C (turunkan `Wire.setClock` ke `100000`) |
-| Hotspot muncul sebentar lalu hilang | dicek: tx 13 dBm membuat beacon tidak keluar; pakai 8,5 dBm. STA juga hanya dicoba sekali. Kalau masih hilang, cek catu USB |
+| Hotspot muncul sebentar lalu hilang | dicek: tx 13 dBm membuat beacon tidak keluar; pakai 8,5 dBm. retry STA dibatasi + auto-reconnect dimatikan. Kalau masih hilang, cek catu USB |
 | Board tidak terdeteksi | kabel USB data (bukan charge-only), tahan BOOT saat upload |
 | Jam `--:--` | buka `http://192.168.4.1` di HP yang tersambung hotspot `mochi-dasai`, atau tekan **Set jam dari HP sekarang**; cek `clock_src` di `/api/status` |
 | Cuaca kosong | WiFi rumah ditolak/putus; kirim cuaca dari PC lewat serial `W<temp>\|<rh>\|...`, atau perbaiki kredensial router di `config_local.h` |
 | Lokasi kosong | kirim lokasi HP lewat `/location?src=hp` (butuh HTTPS), biarkan pakai geolokasi IP, atau isi manual `/location?lat=...&lon=...` |
-| Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, cek Serial `[tg]` |
+| Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, WiFi rumah belum dapat IP; cek Serial `[tg]` (`connect=1`, `http=200`, `body=...`) |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |
-| Hotspot muncul lalu hilang | cek log `[ap]`/`[wifi]` di Serial. Penyebab dulu: retry WiFi rumah + tx 13 dBm. Sekarang STA sekali coba + tx 8,5 dBm + watchdog AP |
+| Hotspot muncul lalu hilang | cek log `[ap]`/`[wifi]` di Serial. Penyebab dulu: auto-reconnect STA + tx 13 dBm. Sekarang retry dibatasi, tx 8,5 dBm, ada watchdog AP |
 | Wajah jadi garis-garis | buka `http://192.168.4.1/face?frame=45` — kalau tetap garis, cek kabel SDA/SCL; kalau normal, masalahnya di transisi frame |
 
 ---
