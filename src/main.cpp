@@ -51,13 +51,13 @@ static const char* MON_ID[] = {"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
                                "Jul", "Agu", "Sep", "Okt", "Nov", "Des"};
 
 enum Screen : uint8_t {
-  SCR_FACE, SCR_HOME, SCR_NAV, SCR_WX, SCR_MSG, SCR_SYS, SCR_BATT,
+  SCR_FACE, SCR_HOME, SCR_NAV, SCR_WX, SCR_MSG, SCR_SPOTIFY, SCR_SYS, SCR_BATT,
   SCR_MENU, SCR_MOOD, SCR_EAT, SCR_COUNT
 };
 static Screen screen = SCR_FACE;
 
 static const char* SCREEN_NAME[] = {
-  "wajah", "jam", "navigasi", "cuaca", "notif", "sistem", "baterai",
+  "wajah", "jam", "navigasi", "cuaca", "notif", "spotify", "sistem", "baterai",
   "menu", "ubah mood", "makan"
 };
 
@@ -438,11 +438,12 @@ static void onFaceTap() {
 }
 
 enum MenuItem : uint8_t {
-  MENU_CLOCK = 0, MENU_WEATHER, MENU_NAV, MENU_NOTIF,
+  MENU_CLOCK = 0, MENU_WEATHER, MENU_NAV, MENU_NOTIF, MENU_SPOTIFY,
   MENU_MOOD, MENU_FEED, MENU_CLOSE, MENU_COUNT
 };
 static const char* MENU_LABEL[] = {
-  "Jam", "Cuaca", "Navigasi", "Notif", "Ubah mood", "Kasih makan", "Tutup"
+  "Jam", "Cuaca", "Navigasi", "Notif", "Spotify",
+  "Ubah mood", "Kasih makan", "Tutup"
 };
 
 // Pilihan tambahan di picker mood supaya selalu ada jalan keluar ke menu.
@@ -465,6 +466,9 @@ static void onMenuSelect() {
       screen = SCR_MSG;
       noteIndex = 0;
       markAllRead();
+      break;
+    case MENU_SPOTIFY:
+      screen = SCR_SPOTIFY;
       break;
     case MENU_MOOD:
       screen = SCR_MOOD;
@@ -542,6 +546,16 @@ static void wifiTask() {
   Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", WIFI_SSID, tries);
   WiFi.setAutoReconnect(false);
   if (tries == 1) findAp();
+
+#if WIFI_STATIC_IP
+  // IP tetap di WiFi rumah: http://192.168.1.50/ selalu sama. AP hotspot tetap
+  // 192.168.4.1 (WiFi.config hanya mengatur STA).
+  WiFi.config(IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_IP_OCT4),
+              IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_GW_OCT4),
+              IPAddress(255, 255, 255, 0),
+              IPAddress(8, 8, 8, WIFI_DNS1_OCT4),
+              IPAddress(1, 1, 1, WIFI_DNS2_OCT4));
+#endif
 
   // Sambung biasa. Mematok channel+BSSID/hidden pernah membuat driver
   // menggantung di "connecting" tanpa event apa pun.
@@ -791,44 +805,95 @@ static void setTelegramToken(const char* tok) {
   Serial.printf("[tg] token disimpan (%zu char)\n", n);
 }
 
-// GET HTTPS mentah. HTTPClient sering gagal -1/-2 pada api.telegram.org
-// (IPv6/reuse/redirect), jadi TLS-nya dipegang langsung di sini.
-static bool tgRawGet(WiFiClientSecure& tls, const String& path, String& body) {
+static String urlEncode(const String& s);   // didefinisikan di bagian navigasi
+
+static String base64Encode(const String& in) {
+  static const char* TAB = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                           "abcdefghijklmnopqrstuvwxyz"
+                           "0123456789+/";
+  String out;
+  for (size_t i = 0; i < in.length(); i += 3) {
+    uint32_t v = (uint8_t)in[i] << 16;
+    if (i + 1 < in.length()) v |= (uint8_t)in[i + 1] << 8;
+    if (i + 2 < in.length()) v |= (uint8_t)in[i + 2];
+    out += TAB[(v >> 18) & 63];
+    out += TAB[(v >> 12) & 63];
+    out += (i + 1 < in.length()) ? TAB[(v >> 6) & 63] : '=';
+    out += (i + 2 < in.length()) ? TAB[v & 63] : '=';
+  }
+  return out;
+}
+
+// HTTPS mentah dipakai bareng Telegram & Spotify. HTTPClient sering gagal
+// -1/-2 karena IPv6/reuse/redirect, jadi TLS dan SNI dipegang langsung.
+// Satu WiFiClientSecure dipakai bergantian supaya hemat heap.
+static bool httpsRaw(WiFiClientSecure& tls, const char* tag, const char* host,
+                     const char* method, const String& path,
+                     const String& headers, const String& postBody,
+                     String& body, int& code) {
   IPAddress ip;
-  if (WiFi.hostByName("api.telegram.org", ip) != 1) {
-    Serial.println("[tg] dns gagal");
+  if (WiFi.hostByName(host, ip) != 1) {
+    Serial.printf("[%s] DNS gagal\n", tag);
+    code = -3;
     return false;
   }
-  int rc = tls.connect(ip, 443, "api.telegram.org", nullptr, nullptr, nullptr);
-  Serial.printf("[tg] ip=%s connect=%d\n", ip.toString().c_str(), rc);
-  if (rc != 1) {
-    tls.stop();
-    return false;
-  }
+  // Paksa IPv4: DNS sering mengembalikan IPv6 yang ditolak jaringan ini.
+  int rc = tls.connect(ip, 443, host, nullptr, nullptr, nullptr);
+  Serial.printf("[%s] connect=%d\n", tag, rc);
+  if (rc != 1) { tls.stop(); return false; }
 
-  String req = "GET " + path + " HTTP/1.1\r\n"
-               "Host: api.telegram.org\r\n"
-               "User-Agent: mochi-dasai\r\n"
-               "Connection: close\r\n\r\n";
+  String req = String(method) + " " + path + " HTTP/1.1\r\n"
+               "Host: " + host + "\r\n"
+               "User-Agent: mochi-dasai\r\n" + headers +
+               "Connection: close\r\n";
+  if (postBody.length())
+    req += "Content-Length: " + String(postBody.length()) + "\r\n";
+  req += "\r\n" + postBody;
+
   size_t sent = tls.write((const uint8_t*)req.c_str(), req.length());
-  Serial.printf("[tg] kirim=%u/%u\n", (unsigned)sent, (unsigned)req.length());
-  if (sent != req.length()) {
-    tls.stop();
-    return false;
-  }
+  if (sent != req.length()) { tls.stop(); return false; }
 
-  String line = tls.readStringUntil('\n');   // HTTP/1.1 200 OK
-  int code = 0;
+  String line = tls.readStringUntil('\n');       // HTTP/1.1 200 OK
   int sp = line.indexOf(' ');
-  if (sp > 0) code = line.substring(sp + 1).toInt();
-  for (int i = 0; i < 50; ++i) {              // lewati header
+  code = (sp > 0) ? line.substring(sp + 1).toInt() : 0;
+
+  bool chunked = false;
+  for (int i = 0; i < 60; ++i) {
     line = tls.readStringUntil('\n');
     if (line.length() == 0 || line == "\r") break;
+    if (line.indexOf("chunked") >= 0) chunked = true;
   }
-  body = tls.readString();
+
+  if (chunked) {
+    body = "";
+    uint8_t tmp[128];
+    for (;;) {
+      String szLine = tls.readStringUntil('\n');
+      szLine.trim();
+      if (!szLine.length()) continue;
+      size_t left = (size_t)strtoul(szLine.c_str(), nullptr, 16);
+      if (!left) break;
+      while (left) {
+        size_t want = left < sizeof(tmp) ? left : sizeof(tmp);
+        int got = tls.read(tmp, want);
+        if (got <= 0) break;
+        body.concat((const char*)tmp, (unsigned)got);
+        left -= (size_t)got;
+      }
+      tls.read(); tls.read();                    // CRLF setelah chunk
+    }
+  } else {
+    body = tls.readString();
+  }
   tls.stop();
-  Serial.printf("[tg] http=%d body=%u\n", code, (unsigned)body.length());
-  return code == 200;
+  Serial.printf("[%s] http=%d body=%u\n", tag, code, (unsigned)body.length());
+  return code > 0;
+}
+
+static bool tgRawGet(WiFiClientSecure& tls, const String& path, String& body) {
+  int code = 0;
+  return httpsRaw(tls, "tg", "api.telegram.org", "GET", path,
+                  "Accept: application/json\r\n", "", body, code) && code == 200;
 }
 
 /*
@@ -836,7 +901,7 @@ static bool tgRawGet(WiFiClientSecure& tls, const String& path, String& body) {
  *  di board ini memakan beberapa detik, jadi 4 detik bikin webserver kelaparan.
  *  Saat pertama kali connect, update lama dibuang supaya inbox tidak banjir.
  */
-static void telegramTask() {
+static void telegramTask(WiFiClientSecure& tls) {
   if (!telegramEnabled()) return;
   if (WiFi.status() != WL_CONNECTED) return;
 
@@ -844,27 +909,16 @@ static void telegramTask() {
   static uint32_t wait    = 15000;
   static long     offset  = 0;
   static bool     primed  = false;
-  static WiFiClientSecure tls;
-  static bool     tlsInit = false;
   static uint32_t seenGen = 0;
 
   if (seenGen != tgGen) {              // token baru -> buang state lama
     seenGen = tgGen;
     offset = 0; primed = false; wait = 15000; lastTry = 0;
-    if (tlsInit) tls.stop();
-    tlsInit = false;
   }
 
   uint32_t now = millis();
   if (lastTry != 0 && now - lastTry < wait) return;
   lastTry = now;
-
-  if (!tlsInit) {
-    tls.setInsecure();
-    tls.setHandshakeTimeout(6000);
-    tls.setTimeout(3000);
-    tlsInit = true;
-  }
 
   String path = String("/bot") + tgToken +
                 "/getUpdates?timeout=0&limit=10&offset=" +
@@ -872,7 +926,6 @@ static void telegramTask() {
   String payload;
   if (!tgRawGet(tls, path, payload)) {
     Serial.println("[tg] HTTPS gagal");
-    tlsInit = false;
     wait = wait < 30000 ? wait * 2 : 60000;
     return;
   }
@@ -920,13 +973,168 @@ static void telegramTask() {
   primed = true;
 }
 
-// Poll di task terpisah: handshake TLS bisa makan beberapa detik. Kalau
-// dipanggil dari loop(), webserver dan OLED ikut tersendat saat polling.
-static bool tgTaskStarted = false;
+// ------------------------------------------------------------ Spotify
+// Kredensial disimpan di NVS lewat /spotify. Token access tidak pernah
+// ditulis ke Serial maupun dikirim balik ke browser.
+static char spId[96]     = "";
+static char spSecret[128]= "";
+static char spRefresh[320]= "";
+static char spAccess[512]= "";
+static uint32_t spAccessUntil = 0;
+static uint32_t spGen = 0;
 
-static void telegramPollingTask(void*) {
+static char     spTitle[80]  = "";
+static char     spArtist[80] = "";
+static bool     spPlaying    = false;
+static bool     spHaveTrack  = false;
+static uint32_t spProgress   = 0;
+static uint32_t spDuration   = 0;
+static uint32_t spUpdated    = 0;
+static const char* spError   = "-";
+
+static bool spotifyConfigured() {
+  return spId[0] && spSecret[0] && spRefresh[0];
+}
+
+static void setSpotifyCredentials(const String& id, const String& secret,
+                                  const String& refresh) {
+  snprintf(spId,     sizeof(spId),     "%s", id.c_str());
+  snprintf(spSecret, sizeof(spSecret), "%s", secret.c_str());
+  snprintf(spRefresh,sizeof(spRefresh),"%s", refresh.c_str());
+  spAccess[0] = 0; spAccessUntil = 0; spError = "-"; spGen++;
+  prefs.putString("spid", spId);
+  prefs.putString("spsec", spSecret);
+  prefs.putString("sprt", spRefresh);
+  Serial.printf("[sp] kredensial disimpan (%u/%u/%u char)\n",
+                (unsigned)id.length(), (unsigned)secret.length(),
+                (unsigned)refresh.length());
+}
+
+static void clearSpotifyCredentials() {
+  spId[0] = spSecret[0] = spRefresh[0] = spAccess[0] = 0;
+  spAccessUntil = 0; spError = "-"; spGen++;
+  spHaveTrack = spPlaying = false;
+  spTitle[0] = spArtist[0] = 0;
+  spProgress = spDuration = 0;
+  prefs.remove("spid"); prefs.remove("spsec"); prefs.remove("sprt");
+  Serial.println("[sp] kredensial dihapus");
+}
+
+// Refresh token Spotify bisa diganti server. Simpan yang baru diam-diam.
+static bool spotifyRefresh(WiFiClientSecure& tls) {
+  if (!spotifyConfigured()) { spError = "belum ada kredensial"; return false; }
+
+  String body = "grant_type=refresh_token&refresh_token=" +
+                urlEncode(String(spRefresh));
+  String headers = "Authorization: Basic " +
+                   base64Encode(String(spId) + ":" + String(spSecret)) +
+                   "\r\nContent-Type: application/x-www-form-urlencoded\r\n";
+  String resp;
+  int code = 0;
+  if (!httpsRaw(tls, "sp", "accounts.spotify.com", "POST", "/api/token",
+                headers, body, resp, code) || code != 200) {
+    spError = "refresh ditolak";
+    spAccess[0] = 0;
+    return false;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) { spError = "json token"; return false; }
+  const char* tok = doc["access_token"];
+  if (!tok || !*tok) { spError = "token kosong"; return false; }
+  snprintf(spAccess, sizeof(spAccess), "%s", tok);
+
+  long expires = doc["expires_in"] | 3600L;
+  if (expires < 120) expires = 3600;
+  spAccessUntil = millis() + (uint32_t)(expires - 60) * 1000UL;
+
+  const char* rt = doc["refresh_token"];
+  if (rt && *rt && strcmp(rt, spRefresh) != 0) {
+    snprintf(spRefresh, sizeof(spRefresh), "%s", rt);
+    prefs.putString("sprt", spRefresh);
+    Serial.println("[sp] refresh token diperbarui");
+  }
+  spError = "-";
+  return true;
+}
+
+static void spotifyTask(WiFiClientSecure& tls) {
+  static uint32_t lastTry = 0;
+  static uint32_t wait    = 10000;
+  static uint32_t seenGen = 0;
+
+  if (seenGen != spGen) {              // kredensial baru -> token lama dibuang
+    seenGen = spGen;
+    spAccess[0] = 0; spAccessUntil = 0; wait = 10000; lastTry = 0;
+  }
+  if (!spotifyConfigured()) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  uint32_t now = millis();
+  if (lastTry && now - lastTry < wait) return;
+  lastTry = now;
+
+  if (!spAccess[0] || now >= spAccessUntil) {
+    if (!spotifyRefresh(tls)) { wait = 30000; return; }
+  }
+
+  String headers = String("Authorization: Bearer ") + spAccess +
+                   "\r\nAccept: application/json\r\n";
+  String resp;
+  int code = 0;
+  bool ok = httpsRaw(tls, "sp", "api.spotify.com", "GET",
+                     "/v1/me/player/currently-playing?additional_types=track,episode",
+                     headers, "", resp, code);
+  if (!ok) { spError = "HTTPS gagal"; tls.stop(); wait = 30000; return; }
+  if (code == 401) {                   // token kedaluwarsa lebih awal
+    spAccess[0] = 0; spAccessUntil = 0; wait = 10000; return;
+  }
+  if (code == 204 || !resp.length()) {
+    spHaveTrack = spPlaying = false;
+    spTitle[0] = spArtist[0] = 0;
+    spProgress = spDuration = 0;
+    spUpdated = millis(); spError = "-"; wait = 10000;
+    return;
+  }
+  if (code != 200) { spError = "HTTP"; wait = 30000; return; }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) { spError = "json"; wait = 30000; return; }
+  JsonObject item = doc["item"];
+  if (item.isNull()) {
+    spHaveTrack = spPlaying = false;
+    spTitle[0] = spArtist[0] = 0;
+    spProgress = spDuration = 0;
+    spUpdated = millis(); wait = 10000;
+    return;
+  }
+
+  sanitize(spTitle,  sizeof(spTitle),  item["name"] | "");
+  sanitize(spArtist, sizeof(spArtist), item["artists"][0]["name"] | "");
+  spPlaying  = doc["is_playing"] | false;
+  spProgress = doc["progress_ms"] | 0UL;
+  spDuration = item["duration_ms"] | 0UL;
+  spHaveTrack = true;
+  spUpdated = millis();
+  spError = "-";
+  wait = 10000;
+  Serial.printf("[sp] %s - %s (%s)\n", spTitle, spArtist,
+                spPlaying ? "play" : "pause");
+}
+
+// Poll Telegram & Spotify bergantian dalam satu task. Handshake TLS bisa
+// makan beberapa detik; kalau dipanggil dari loop(), webserver/OLED tersendat.
+static bool netTaskStarted = false;
+
+static void networkPollingTask(void*) {
+  static WiFiClientSecure tls;
+  tls.setInsecure();
+  tls.setHandshakeTimeout(6000);
+  tls.setTimeout(3000);
+
   for (;;) {
-    telegramTask();                    // sendiri mengecek token + WiFi
+    telegramTask(tls);
+    spotifyTask(tls);
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
@@ -1463,6 +1671,54 @@ static void drawBattery() {
   oled.drawStr(0, 63, b);
 }
 
+static void drawSpotify() {
+  char b[24];
+  oled.setFont(u8g2_font_6x10_tf);
+  oled.drawStr(0, 10, "SPOTIFY");
+  oled.setFont(u8g2_font_5x7_tf);
+  oled.drawStr(128 - oled.getStrWidth(spPlaying ? "play" : "pause"), 10,
+               spPlaying ? "play" : "pause");
+
+  if (!spotifyConfigured()) {
+    oled.drawStr(0, 28, "belum ada kredensial");
+    oled.drawStr(0, 38, "isi lewat web mochi");
+    oled.drawStr(0, 48, "halaman Spotify");
+    return;
+  }
+  if (!spHaveTrack) {
+    oled.drawStr(0, 28, "tidak ada lagu diputar");
+    snprintf(b, sizeof(b), "%s", (spError && *spError) ? spError : "-");
+    oled.drawStr(0, 38, b);
+    oled.drawStr(0, 48, "buka Spotify dulu");
+    return;
+  }
+
+  drawTrunc(0, 23, spTitle, 20);
+  drawTrunc(0, 32, spArtist, 20);
+
+  uint32_t pos = spProgress;
+  if (spPlaying && spUpdated) {
+    uint32_t age = (millis() - spUpdated) / 1000;
+    if (age < 300) pos += age * 1000UL;
+  }
+  if (spDuration && pos > spDuration) pos = spDuration;
+
+  auto fmt = [](uint32_t ms, char* out, size_t n) {
+    uint32_t s = ms / 1000;
+    snprintf(out, n, "%02u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+  };
+  char elapsed[12], total[12];
+  fmt(pos, elapsed, sizeof(elapsed));
+  fmt(spDuration, total, sizeof(total));
+  oled.drawStr(0, 45, elapsed);
+  oled.drawStr(127 - oled.getStrWidth(total), 45, total);
+
+  oled.drawFrame(0, 50, 118, 7);
+  int filled = spDuration ? (int)(116UL * pos / spDuration) : 0;
+  if (filled > 1) oled.drawBox(1, 51, filled, 5);
+  oled.drawStr(0, 63, spPlaying ? "sedang diputar" : "dijeda");
+}
+
 static void drawSys() {
   char b[48];
   int y = 21;
@@ -1478,12 +1734,12 @@ static void drawSys() {
   snprintf(b, sizeof(b), "ip   %s", WiFi.localIP().toString().c_str());
   oled.drawStr(0, y, b); y += 9;
 
-  snprintf(b, sizeof(b), "wifi %d dBm   %s",
-           (int)WiFi.RSSI(), WiFi.status() == WL_CONNECTED ? "ok" : "putus");
+  snprintf(b, sizeof(b), "web  %s",
+           WiFi.status() == WL_CONNECTED ? DEVICE_ID ".local" : "192.168.4.1");
   oled.drawStr(0, y, b); y += 9;
 
-  snprintf(b, sizeof(b), "heap %u B   mqtt %s",
-           (unsigned)ESP.getFreeHeap(), mqtt.connected() ? "ok" : "-");
+  snprintf(b, sizeof(b), "wifi %d dBm   %s",
+           (int)WiFi.RSSI(), WiFi.status() == WL_CONNECTED ? "ok" : "putus");
   oled.drawStr(0, y, b); y += 9;
 
   uint32_t s = millis() / 1000;
@@ -1497,10 +1753,10 @@ static void drawSys() {
 static void drawMenuScreen() {
   oled.setFont(u8g2_font_5x7_tf);
   for (int i = 0; i < MENU_COUNT; ++i) {
-    int baseline = 8 + i * 8;              // 7 item muat: 8,16,...,56
+    int baseline = 7 + i * 7;              // 8 item muat: 7,14,...,56
     if (i == menuIndex) {
       oled.setDrawColor(1);
-      oled.drawBox(0, baseline - 7, 128, 8);
+      oled.drawBox(0, baseline - 6, 128, 7);
       oled.setDrawColor(0);
     } else {
       oled.setDrawColor(1);
@@ -1572,6 +1828,7 @@ static void render() {
     case SCR_NAV:  drawNav();  break;
     case SCR_WX:   drawWx();   break;
     case SCR_MSG:  drawMsg();  break;
+    case SCR_SPOTIFY: drawSpotify(); break;
     case SCR_SYS:  drawSys();  break;
     case SCR_BATT: drawBattery(); break;
     case SCR_MENU: drawMenuScreen(); break;
@@ -1899,6 +2156,13 @@ a{color:#3ddc97}
 <p style="text-align:center;font-size:12px;color:#888;margin:0 0 12px">
   animasi mochi &middot; happy.gif &middot; <a href="/mochi.gif">buka GIF</a>
 </p>
+<h3>akses web <span id=webIp>-</span></h3>
+<p style="font-size:12px;color:#888;margin:0 0 6px">
+  WiFi rumah INDRA: <a id=lanLink href="http://192.168.1.50/">http://192.168.1.50/</a>
+  &middot; mDNS: <a href="http://mochi-01.local/">mochi-01.local</a><br>
+  Tanpa WiFi rumah, sambung HP ke hotspot <b>mochi-dasai</b> lalu buka
+  <a href="http://192.168.4.1/">192.168.4.1</a>.
+</p>
 <h3>layar <span id=now>-</span></h3>
 <button id=next>Layar berikutnya</button>
 <button class=alt id=refresh>Refresh cuaca + jam</button>
@@ -1917,9 +2181,10 @@ a{color:#3ddc97}
 <button class=alt onclick="menuCmd('pick=1')">Cuaca</button>
 <button class=alt onclick="menuCmd('pick=2')">Navigasi</button>
 <button class=alt onclick="menuCmd('pick=3')">Notif</button>
-<button class=alt onclick="menuCmd('pick=4')">Ubah mood</button>
-<button class=alt onclick="menuCmd('pick=5')">Kasih makan</button>
-<button class=alt onclick="menuCmd('pick=6')">Tutup menu</button>
+<button class=alt onclick="menuCmd('pick=4')">Spotify</button>
+<button class=alt onclick="menuCmd('pick=5')">Ubah mood</button>
+<button class=alt onclick="menuCmd('pick=6')">Kasih makan</button>
+<button class=alt onclick="menuCmd('pick=7')">Tutup menu</button>
 <h3>jam <span id=jamNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
   Tanpa WiFi rumah, sambung HP ke hotspot <b>mochi-dasai</b> lalu buka
@@ -1969,6 +2234,23 @@ a{color:#3ddc97}
   <button>Simpan token</button>
 </form>
 <button class=alt onclick="fetch('/telegram?clear=1').then(r=>r.json()).then(()=>tgUpd())">Hapus token</button>
+<h3>Spotify <span id=spNow>-</span></h3>
+<p style="font-size:12px;color:#888;margin:0 0 6px">
+  Isi client ID + client secret dari Spotify Developer Dashboard dan refresh
+  token (cara membuatnya ada di README). Tersimpan di NVS, tidak pernah
+  dikirim balik ke browser. Lagu tampil di layar <b>SPOTIFY</b> di OLED.
+</p>
+<p id=spTrack style="font-size:13px;color:#3ddc97">-</p>
+<form onsubmit="event.preventDefault();
+  fetch('/spotify?cid='+encodeURIComponent(spcid.value)+'&secret='+encodeURIComponent(spsec.value)+'&refresh='+encodeURIComponent(sprt.value))
+  .then(r=>r.json()).then(()=>{spcid.value='';spsec.value='';sprt.value='';upd()})">
+  <input id=spcid placeholder="client ID">
+  <input id=spsec type=password placeholder="client secret">
+  <input id=sprt type=password placeholder="refresh token">
+  <button>Simpan Spotify</button>
+</form>
+<button class=alt onclick="fetch('/spotify?clear=1').then(r=>r.json()).then(()=>upd())">Hapus kredensial Spotify</button>
+<button class=alt onclick="menuCmd('pick=4')">Tampilkan lagu di OLED</button>
 <h3>lokasi HP / IP</h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
   Lokasi HP dikirim ke ESP32 lewat WiFi hotspot (dipakai navigasi &amp; cuaca).
@@ -2042,6 +2324,12 @@ function upd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   $('now').textContent='- '+s.screen;
   $('moodNow').textContent='- '+s.mood;
   $('menuNow').textContent=s.menu ? '- '+s.menu : '- tutup';
+  const lan=(s.ip && s.ip!=='0.0.0.0') ? s.ip : '';
+  $('webIp').textContent = lan ? '- '+lan : '- hotspot 192.168.4.1';
+  const a=$('lanLink');
+  if(lan){ a.href='http://'+lan+'/'; a.textContent='http://'+lan+'/' }
+  else { a.href='http://192.168.4.1/'; a.textContent='belum tersambung INDRA' }
+  spotUpd(s);
 })}
 function menuCmd(q){fetch('/menu?'+q).then(r=>r.json()).then(()=>upd())}
 function locUpd(){fetch('/api/status').then(r=>r.json()).then(s=>{
@@ -2054,6 +2342,15 @@ function battUpd(){fetch('/battery').then(r=>r.json()).then(b=>{
 function tgUpd(){fetch('/telegram').then(r=>r.json()).then(t=>{
   $('tgNow').textContent = t.active ? 'aktif' : '-';
 })}
+function spotUpd(s){
+  if(!$('spNow')) return;
+  $('spNow').textContent = s.spotify_configured
+    ? (s.spotify_playing ? 'play' : 'pause') : '-';
+  $('spTrack').textContent = !s.spotify_configured ? 'belum diisi'
+    : (s.spotify_title
+        ? s.spotify_title+' - '+s.spotify_artist
+        : (s.spotify_error && s.spotify_error!=='-' ? s.spotify_error : 'tidak ada lagu'));
+}
 function clockUpd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   const src=s.clock_src||'-';
   const label={ntp:'WiFi rumah',hp:'HP (hotspot)',pc:'kabel USB'}[src]||'belum ada';
@@ -2758,7 +3055,8 @@ static void setupWeb() {
         idx = s.toInt();
       } else {
         static const char* keys[MENU_COUNT] = {
-          "jam", "cuaca", "navigasi", "notif", "ubah mood", "kasih makan", "tutup"
+          "jam", "cuaca", "navigasi", "notif", "spotify",
+          "ubah mood", "kasih makan", "tutup"
         };
         for (int i = 0; i < MENU_COUNT; ++i) {
           if (s.equalsIgnoreCase(keys[i]) || s.equalsIgnoreCase(MENU_LABEL[i])) {
@@ -2770,6 +3068,7 @@ static void setupWeb() {
           else if (s == "weather")      idx = MENU_WEATHER;
           else if (s == "nav" || s == "gps")  idx = MENU_NAV;
           else if (s == "notification" || s == "notifikasi") idx = MENU_NOTIF;
+          else if (s == "spotify" || s == "lagu" || s == "music") idx = MENU_SPOTIFY;
           else if (s == "mood")         idx = MENU_MOOD;
           else if (s == "feed")         idx = MENU_FEED;
           else if (s == "close")        idx = MENU_CLOSE;
@@ -2885,6 +3184,31 @@ static void setupWeb() {
     web.send(200, "application/json", out);
   });
 
+  // Spotify: /spotify?cid=...&secret=...&refresh=...  atau /spotify?clear=1
+  // Kredensial tidak dikirim balik, hanya status + lagu yang sedang diputar.
+  web.on("/spotify", HTTP_GET, []() {
+    if (web.hasArg("clear")) {
+      clearSpotifyCredentials();
+    } else if (web.hasArg("cid") && web.hasArg("secret") && web.hasArg("refresh")) {
+      String cid = web.arg("cid"), sec = web.arg("secret"), ref = web.arg("refresh");
+      cid.trim(); sec.trim(); ref.trim();
+      if (cid.length() > 10 && sec.length() > 10 && ref.length() > 20)
+        setSpotifyCredentials(cid, sec, ref);
+    }
+    JsonDocument doc;
+    doc["ok"]         = true;
+    doc["configured"] = spotifyConfigured();
+    doc["playing"]    = spPlaying;
+    doc["title"]      = spTitle;
+    doc["artist"]     = spArtist;
+    doc["progress_ms"]= spProgress;
+    doc["duration_ms"]= spDuration;
+    doc["error"]      = spError;
+    String out;
+    serializeJson(doc, out);
+    web.send(200, "application/json", out);
+  });
+
   // kontrol mood / kasih makan dari web: /mood?set=marah , /feed
   web.on("/mood", HTTP_GET, []() {
     String s = web.arg("set");
@@ -2973,6 +3297,14 @@ static void setupWeb() {
     doc["battery_age_s"]    = (hwBatt >= 0 ? hwBattAt : phoneBattAt) ?
                                 (millis() - (hwBatt >= 0 ? hwBattAt : phoneBattAt)) / 1000 : 0;
 
+    doc["spotify_configured"] = spotifyConfigured();
+    doc["spotify_playing"]    = spPlaying;
+    doc["spotify_title"]      = spTitle;
+    doc["spotify_artist"]     = spArtist;
+    doc["spotify_progress_ms"]= spProgress;
+    doc["spotify_duration_ms"]= spDuration;
+    doc["spotify_error"]      = spError;
+
     doc["nav"]      = navActive() ? navText(nav.kind) : "";
     doc["nav_dist"] = navActive() ? nav.dist : 0;
     doc["route_active"] = routeActive;
@@ -3046,6 +3378,15 @@ void setup() {
       snprintf(tgToken, sizeof(tgToken), "%s", saved.c_str());
     }
     if (telegramEnabled()) Serial.println("[tg] aktif (token dari NVS/config)");
+  }
+
+  // Kredensial Spotify dari web (client ID/secret + refresh token).
+  {
+    spId[0] = spSecret[0] = spRefresh[0] = 0;
+    prefs.getString("spid", spId, sizeof(spId));
+    prefs.getString("spsec", spSecret, sizeof(spSecret));
+    prefs.getString("sprt", spRefresh, sizeof(spRefresh));
+    if (spotifyConfigured()) Serial.println("[sp] kredensial dari NVS");
   }
 
   // Lokasi cuaca yang pernah diset dari web (dipakai kalau HP belum kirim).
@@ -3148,10 +3489,10 @@ void setup() {
 
   setupWeb();
 
-  // Task terpisah supaya TLS Telegram tidak memblokir webserver/OLED.
-  tgTaskStarted = (xTaskCreate(telegramPollingTask, "tg-poll", 10240,
-                               nullptr, 1, nullptr) == pdPASS);
-  Serial.printf("[tg] polling task=%s\n", tgTaskStarted ? "aktif" : "gagal");
+  // Task terpisah supaya TLS Telegram/Spotify tidak memblokir webserver/OLED.
+  netTaskStarted = (xTaskCreate(networkPollingTask, "net-poll", 10240,
+                                nullptr, 1, nullptr) == pdPASS);
+  Serial.printf("[net] polling task=%s\n", netTaskStarted ? "aktif" : "gagal");
 }
 
 void loop() {
@@ -3164,7 +3505,18 @@ void loop() {
   updateSerialInput();
   wifiTask();
   mqttTask();
-  if (!tgTaskStarted) telegramTask();   // fallback kalau task gagal dibuat
+  if (!netTaskStarted) {                // fallback kalau task gagal dibuat
+    static WiFiClientSecure tls;
+    static bool tlsReady = false;
+    if (!tlsReady) {
+      tls.setInsecure();
+      tls.setHandshakeTimeout(6000);
+      tls.setTimeout(3000);
+      tlsReady = true;
+    }
+    telegramTask(tls);
+    spotifyTask(tls);
+  }
   timeTask();
   updateHunger();
 #if AUTO_IP_GEO

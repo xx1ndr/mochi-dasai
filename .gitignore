@@ -17,4 +17,5 @@ bridge/baileys_session/
 bridge/qr.txt
 bridge/qr.png
 bridge/bridge_status.txt
+bridge/spotify_token.txt
 bridge/*.log

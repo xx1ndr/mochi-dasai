@@ -36,8 +36,19 @@
 // 1 = hanya hotspot ESP32 (tanpa internet; jam ikut waktu HP lewat browser)
 // 0 = hotspot ESP32 + tetap mencoba nyambung ke WiFi rumah (dapat jam & cuaca)
 // Catatan: board ini butuh WIFI_AP_STA supaya radio AP aktif; AP-only justru
-// tidak memancar. wifiTask() hanya mencoba STA sekali saat boot (tanpa retry).
+// tidak memancar. Retry WiFi rumah dibatasi (lihat wifiTask()).
 #define AP_ONLY 0
+
+// Alamat tetap di WiFi rumah supaya web mochi selalu di URL yang sama.
+// Pastikan 192.168.1.50 tidak masuk rentang DHCP router / dipakai perangkat lain.
+#define WIFI_STATIC_IP 1
+#define WIFI_IP_OCT1 192
+#define WIFI_IP_OCT2 168
+#define WIFI_IP_OCT3 1
+#define WIFI_IP_OCT4 50
+#define WIFI_GW_OCT4 1
+#define WIFI_DNS1_OCT4 8      // 8.8.8.8
+#define WIFI_DNS2_OCT4 1      // 1.1.1.1
 
 // ---------------- Zona waktu ----------------
 // WIB = "WIB-7"   WITA = "WITA-8"   WIT = "WIT-9"

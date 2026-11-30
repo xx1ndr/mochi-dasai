@@ -244,6 +244,14 @@ menolak, cuaca tidak diperbarui — kirim dari PC lewat serial
 `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan dari HP
 lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
 
+**Akses web lewat WiFi rumah (`INDRA`)** — ESP32 memakai IP statis
+`192.168.1.50`, jadi halaman web selalu di `http://192.168.1.50/`.
+Alternatif: `http://mochi-01.local/` (mDNS, dari HP/PC yang tersambung
+`INDRA`). Alamat aktif ditampilkan di bagian **akses web** pada halaman dan di
+layar **SISTEM** OLED. Pastikan `192.168.1.50` tidak masuk rentang DHCP router
+atau dipakai perangkat lain; kalau bentrok, ubah `WIFI_IP_OCT4` di
+`include/config.h` lalu upload ulang.
+
 ### Kontrol sensor sentuh & konfigurasi
 
 Sensor TTP223 sudah diaktifkan di `include/config.h`:
@@ -255,6 +263,7 @@ Sensor TTP223 sudah diaktifkan di `include/config.h`:
 | `AUTO_ROTATE_MS` | `0` | `0` = mati (disarankan supaya tidak bertabrakan dengan menu) |
 | `HUNGER_SEC` | `3600` | detik sampai mochi lapar setelah terakhir makan |
 | `AP_ONLY` | `0` | hotspot + STA; retry WiFi rumah dibatasi 6x/10 detik lalu jeda 10 menit |
+| `WIFI_STATIC_IP` | `1` | STA pakai IP tetap `192.168.1.50` agar web selalu di alamat yang sama |
 
 Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 
@@ -262,7 +271,8 @@ Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 **menu OLED dari HP**. Tombol **Buka menu di OLED** sama seperti menahan
 sensor ±0,7 detik; **▲/▼** memindah sorotan dan **Pilih yang tersorot**
 menjalankannya. Bisa juga langsung menekan salah satu item (Jam, Cuaca,
-Navigasi, Notif, Ubah mood, Kasih makan, Tutup) tanpa perlu menyorot dulu.
+Navigasi, Notif, Spotify, Ubah mood, Kasih makan, Tutup) tanpa perlu menyorot
+dulu.
 Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 
 | Endpoint | Fungsi |
@@ -270,7 +280,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/menu?open=1` | buka menu OLED di item pertama |
 | `/menu?next=1` / `/menu?prev=1` | sorot item berikutnya / sebelumnya |
 | `/menu?select=1` | jalankan item yang sedang tersorot |
-| `/menu?pick=3` atau `/menu?pick=notif` | langsung buka + jalankan item (index 0–6 atau nama) |
+| `/menu?pick=4` atau `/menu?pick=spotify` | langsung buka + jalankan item (index 0–7 atau nama) |
 | `/menu?close=1` | tutup menu, kembali ke wajah |
 | `/next` | pindah ke layar berikutnya |
 | `/refresh` | ambil ulang cuaca + sinkron jam (NTP, zona waktu tetap WIB) |
@@ -473,7 +483,50 @@ Catatan:
 
 ---
 
-## 7. Kalau ada masalah
+## 7. Spotify — monitor lagu yang sedang diputar
+
+ESP32 menanyakan lagu langsung ke **Spotify Web API** (tanpa PC/bridge), jadi
+jalan juga kalau lagu diputar dari HP. Syaratnya ESP32 tersambung WiFi rumah
+yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED: judul, artis,
+status play/pause, dan progress bar. Data di-update tiap ~10 detik; access token
+di-refresh otomatis.
+
+### Cara dapat kredensial (sekali saja)
+
+1. Buka `https://developer.spotify.com/dashboard` → **Create app**.
+2. Salin **Client ID** dan **Client secret**.
+3. Di halaman app → **Edit settings** → **Redirect URIs**, tambahkan persis
+   `http://127.0.0.1:8888/callback`.
+4. Di PC, jalankan helper (Node.js sudah ada di `D:\nodejs`):
+
+   ```powershell
+   $env:SPOTIFY_CLIENT_ID='client_id_kamu'
+   $env:SPOTIFY_CLIENT_SECRET='client_secret_kamu'
+   & 'D:\nodejs\node.exe' 'C:\mochi-dasai\bridge\spotify_auth.js'
+   ```
+
+5. Browser akan terbuka untuk login & izinkan akses. Setelah selesai, helper
+   menulis `bridge/spotify_token.txt` (sudah gitignored).
+6. Buka `http://192.168.1.50/` → bagian **Spotify** → tempel Client ID, Client
+   secret, dan Refresh token → **Simpan Spotify**.
+7. Tekan **Tampilkan lagu di OLED** (atau `/menu?pick=spotify`).
+
+Kredensial tersimpan di NVS, tidak pernah dikirim balik ke browser maupun
+dicatat di Serial. Refresh token yang diganti Spotify juga disimpan ulang
+otomatis. Scope yang diminta: `user-read-currently-playing` dan
+`user-read-playback-state`.
+
+| Endpoint | Fungsi |
+|---|---|
+| `/spotify` | status koneksi + lagu saat ini (tanpa kredensial) |
+| `/spotify?cid=...&secret=...&refresh=...` | simpan kredensial |
+| `/spotify?clear=1` | hapus kredensial |
+
+Kalau `spotify_error` berisi `refresh ditolak`, berarti refresh token dicabut —
+ulangi langkah 4–6. Tanpa WiFi rumah, data terakhir tetap tampil tetapi tidak
+diperbarui.
+
+## 8. Kalau ada masalah
 
 | Gejala | Cek |
 |---|---|
@@ -486,6 +539,8 @@ Catatan:
 | Cuaca kosong | WiFi rumah ditolak/putus; kirim cuaca dari PC lewat serial `W<temp>\|<rh>\|...`, atau perbaiki kredensial router di `config_local.h` |
 | Lokasi kosong | kirim lokasi HP lewat `/location?src=hp` (butuh HTTPS), biarkan pakai geolokasi IP, atau isi manual `/location?lat=...&lon=...` |
 | Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, WiFi rumah belum dapat IP; cek Serial `[tg]` (`connect=1`, `http=200`, `body=...`) |
+| Web lewat INDRA tidak terbuka | cek `http://192.168.1.50/` dan `ping 192.168.1.50`; pastikan IP tidak bentrok DHCP; mDNS `mochi-01.local` butuh HP/PC di jaringan yang sama |
+| Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |
 | Hotspot muncul lalu hilang | cek log `[ap]`/`[wifi]` di Serial. Penyebab dulu: auto-reconnect STA + tx 13 dBm. Sekarang retry dibatasi, tx 8,5 dBm, ada watchdog AP |
@@ -493,7 +548,7 @@ Catatan:
 
 ---
 
-## 8. Batasan & ide lanjutan
+## 9. Batasan & ide lanjutan
 
 - C3 single core, tanpa PSRAM: animasi wajah ±15 fps (delay 60/70 ms dari GIF), layar lain 10 fps supaya bus I2C tidak penuh.
 - Cuaca: Open-Meteo (gratis, tanpa API key), update tiap 10 menit.
