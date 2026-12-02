@@ -37,6 +37,31 @@ function tulisStatus(teks) {
 // ---------------- serial ke ESP32 ----------------
 let esp = null;
 
+// Status terakhir dari ESP, dipakai halaman web lewat USB.
+const status = {
+  usb: false,
+  screen: '?',
+  heap: 0,
+  sta: 0,
+  ap: 0,
+  klien: 0,
+  mood: '-',
+  spotify: { title: '', artist: '', playing: false, progress: 0,
+             duration: 0, at: 0, error: '' },
+};
+
+// Ambil angka/nama dari baris log ESP. Tidak semua baris perlu dicatat.
+function catatBarisEsp(baris) {
+  let m;
+  if ((m = baris.match(/layar=([a-z]+)/)))    status.screen = m[1];
+  if ((m = baris.match(/heap=(\d+)/)))         status.heap = parseInt(m[1], 10);
+  if ((m = baris.match(/sta=(-?\d+)/)))        status.sta = parseInt(m[1], 10);
+  if ((m = baris.match(/klien=(\d+)/)))        status.klien = parseInt(m[1], 10);
+  if ((m = baris.match(/\bap=(\d+)/)))         status.ap = parseInt(m[1], 10);
+  if ((m = baris.match(/mood=([a-z]+)/)))      status.mood = m[1];
+  if (baris.includes('[ui] makan'))            status.screen = 'makan';
+}
+
 function bukaSerial() {
   if (esp && esp.isOpen) return;
   try {
@@ -48,6 +73,7 @@ function bukaSerial() {
       rts: false,
     });
     esp.on('open', () => {
+      status.usb = true;
       console.log(`[serial] terhubung ${ESP_PORT} @ ${BAUD}`);
       kirimJamCuaca();
     });
@@ -59,7 +85,8 @@ function bukaSerial() {
       while ((nl = rxBuf.indexOf('\n')) >= 0) {
         const baris = rxBuf.slice(0, nl).replace(/\r$/, '');
         rxBuf = rxBuf.slice(nl + 1);
-        if (baris.includes('[sp]') || baris.includes('mulai') ||
+        catatBarisEsp(baris);
+        if (baris.includes('[sp]') || baris.includes('[ui]') ||
             baris.includes('gagal') || baris.includes('[wifi]')) {
           console.log(`[esp] ${baris}`);
         }
@@ -67,7 +94,7 @@ function bukaSerial() {
       if (rxBuf.length > 4096) rxBuf = '';
     });
     esp.on('error', (e) => console.error(`[serial] ${e.message}`));
-    esp.on('close', () => console.error('[serial] terputus'));
+    esp.on('close', () => { status.usb = false; console.error('[serial] terputus'); });
   } catch (e) {
     console.error('[serial] gagal buka:', e.message);
   }
@@ -277,11 +304,14 @@ async function pollSpotify() {
         spIdleLogged = true;
         console.log('[spotify] tidak ada lagu diputar (buka Spotify lalu play)');
       }
+      status.spotify = { title: '', artist: '', playing: false, progress: 0,
+                         duration: 0, at: Date.now(), error: '' };
       kirimSpotify({ p: false });
       return;
     }
     if (!res.ok) {
       console.error(`[spotify] HTTP ${res.status}`);
+      status.spotify.error = `HTTP ${res.status}`;
       kirimSpotify({ p: false, e: `HTTP ${res.status}` });
       return;
     }
@@ -289,6 +319,8 @@ async function pollSpotify() {
     const j = await res.json();
     const item = j && j.item;
     if (!item) {
+      status.spotify = { title: '', artist: '', playing: false, progress: 0,
+                         duration: 0, at: Date.now(), error: '' };
       kirimSpotify({ p: false });
       return;
     }
@@ -300,11 +332,16 @@ async function pollSpotify() {
       du: item.duration_ms || 0,
     };
     spIdleLogged = false;
+    status.spotify = {
+      title: lagu.t, artist: lagu.a, playing: lagu.p,
+      progress: lagu.pr, duration: lagu.du, at: Date.now(), error: '',
+    };
     if (kirimSpotify(lagu)) {
       console.log(`[spotify] ${lagu.t} - ${lagu.a} (${lagu.p ? 'play' : 'pause'})`);
     }
   } catch (e) {
     console.error(`[spotify] ${e.message}`);
+    status.spotify.error = e.message.slice(0, 30);
     kirimSpotify({ p: false, e: 'gagal' });
   } finally {
     spBusy = false;
@@ -415,6 +452,16 @@ async function mulai() {
 }
 
 tulisStatus('MENYIAPKAN - menghubungkan WhatsApp...');
+
+// Web lokal lewat USB: http://localhost:8080 (juga bisa dari HP di WiFi yang sama).
+const { mulaiWebUsb } = require('./web_usb');
+mulaiWebUsb({
+  status,
+  kirimCmd: (baris) => tulisEsp(baris),
+  kirimJamCuaca,
+  port: parseInt(process.env.WEB_PORT || '8080', 10),
+});
+
 mulai().catch((e) => {
   console.error('[wa] gagal start:', e);
   tulisStatus('GAGAL START - lihat terminal bridge');

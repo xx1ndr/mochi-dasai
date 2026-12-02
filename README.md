@@ -421,6 +421,10 @@ Bridge membuka port `COM8` (115200 baud) dan menulis:
   kabel; nilainya tidak pernah dicetak balik.
 - `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000}\n` lagu Spotify dari
   bridge PC (jalan tanpa WiFi; lihat bagian Spotify lewat kabel USB).
+- `V\n` layar berikutnya; `V<0..7>\n` langsung pilih layar (0 wajah, 1 jam,
+  2 navigasi, 3 cuaca, 4 notif, 5 spotify, 6 sistem, 7 baterai).
+- `F\n` kasih makan (sama dengan tombol `/feed` di web).
+- `C\n` hapus semua notifikasi.
 - `R\n` restart ESP32 dari serial.
 
 Notifikasi WA/Telegram/MQTT langsung membuka layar **NOTIF** di OLED (kecuali
@@ -562,6 +566,31 @@ aktif menang, dan polling WiFi berhenti selama data kabel masih segar.
 
 > PC harus menyala dan bridge harus jalan. Token tidak pernah dicetak ke log;
 > file `bridge/spotify_token.txt` tetap gitignored.
+
+### Web lewat kabel USB (cadangan kalau WiFi bermasalah)
+
+Firmware punya web sendiri di `http://192.168.1.50/` dan hotspot
+`http://192.168.4.1/`, tetapi keduanya butuh radio WiFi board. Kalau board
+sedang tidak mau menyambung/memancar, bridge PC bisa menyajikan halaman web
+alternatif lewat kabel:
+
+1. Jalankan bridge: `npm start` di folder `bridge` (atau klik 2×
+   `start_bridge.bat`).
+2. Buka `http://localhost:8080/` di PC, atau `http://<IP-PC>:8080/` dari HP
+   yang tersambung WiFi yang sama (IP dicetak di log bridge, mis.
+   `[web] http://192.168.1.5:8080/ (dari HP)`).
+3. Yang bisa dilakukan: lihat lagu Spotify + progress, ganti layar, ganti mood,
+   kasih makan, hapus notif, segarkan cuaca/jam, jeda WiFi, kirim notifikasi,
+   dan restart ESP.
+
+Halaman ini hanya ada selama bridge jalan; perintahnya diterjemahkan jadi
+perintah serial `V`, `F`, `C`, `M`, `N`, `Q`, `R` di atas. Halaman web asli di
+ESP tetap yang paling lengkap (GIF, peta, cari lokasi, dll.) dan otomatis
+dipakai lagi begitu board tersambung ke WiFi.
+
+> Port bisa diganti: `set WEB_PORT=9090 && npm start` (CMD) atau
+> `$env:WEB_PORT="9090"; npm start` (PowerShell). Windows mungkin menanyakan
+> izin firewall sekali saat pertama jalan — izinkan untuk jaringan privat.
 
 ## 8. Kalau ada masalah
 

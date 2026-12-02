@@ -2184,9 +2184,38 @@ static void handleSerialLine(const char* line) {
     return;
   }
 
+  // V / V<n> : pindah layar dari web lewat kabel. V saja = layar berikutnya.
+  if (kind == 'V' || kind == 'v') {
+    if (p[0] >= '0' && p[0] <= '9') {
+      int v = atoi(p);
+      if (v >= 0 && v <= (int)SCR_BATT) screen = (Screen)v;
+    } else {
+      screen = (Screen)(((int)screen + 1) % (SCR_BATT + 1));
+    }
+    if (screen == SCR_MSG) markAllRead();
+    screenSince = millis();
+    Serial.printf("[ui] layar=%s\n", SCREEN_NAME[screen]);
+    return;
+  }
+
+  // F : kasih makan lewat kabel (sama dengan tombol /feed di web asli).
+  if (kind == 'F' || kind == 'f') {
+    screen = SCR_EAT;
+    screenSince = millis();
+    markFed();
+    Serial.println("[ui] makan");
+    return;
+  }
+
+  // C : hapus semua notifikasi.
+  if (kind == 'C' || kind == 'c') {
+    clearInbox();
+    Serial.println("[ui] notif dihapus");
+    return;
+  }
+
   if (kind == 'R' || kind == 'r') {
-    Serial.println("[sys] restart dari serial");
-    delay(150);
+    Serial.println("[sys] restart dari serial");    delay(150);
     ESP.restart();
   }
 
