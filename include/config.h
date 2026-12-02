@@ -33,6 +33,12 @@
 // beacon tidak keluar di board ini. 8,5 dBm yang stabil.
 #define AP_TX_POWER WIFI_POWER_8_5dBm
 
+// Channel hotspot. ESP32-C3 hanya punya satu radio untuk AP + STA; kalau
+// channel hotspot beda dengan router, radio lompat-lompat -> beacon hotspot
+// hilang dan handshake WPA gagal (reason=2 AUTH_EXPIRE). Router INDRA di ch6.
+// Kalau router pindah channel, ubah angka ini (lihat `netsh wlan show interfaces`).
+#define AP_CHANNEL 6
+
 // 1 = hanya hotspot ESP32 (tanpa internet; jam ikut waktu HP lewat browser)
 // 0 = hotspot ESP32 + tetap mencoba nyambung ke WiFi rumah (dapat jam & cuaca)
 // Catatan: board ini butuh WIFI_AP_STA supaya radio AP aktif; AP-only justru

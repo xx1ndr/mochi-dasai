@@ -265,7 +265,7 @@ Sensor TTP223 sudah diaktifkan di `include/config.h`:
 | `BTN_ACTIVE` | `HIGH` | TTP223 aktif HIGH (tombol ke GND → ubah ke `LOW`) |
 | `AUTO_ROTATE_MS` | `0` | `0` = mati (disarankan supaya tidak bertabrakan dengan menu) |
 | `HUNGER_SEC` | `3600` | detik sampai mochi lapar setelah terakhir makan |
-| `AP_ONLY` | `0` | hotspot + STA; retry WiFi rumah dibatasi 6x/10 detik lalu jeda 10 menit |
+| `AP_ONLY` | `0` | hotspot + STA; 6 percobaan pertama tiap 10 detik, lalu tiap 60 detik |
 | `AP_CHANNEL` | `6` | channel hotspot; samakan dengan channel router supaya hotspot tidak hilang |
 | `WIFI_STATIC_IP` | `1` | STA pakai IP tetap `192.168.1.50` agar web selalu di alamat yang sama |
 
@@ -411,6 +411,17 @@ Bridge membuka port `COM8` (115200 baud) dan menulis:
 - `M<0..4>\n` ganti mood lewat kabel (0 Senang, 1 Sedih, 2 Marah, 3 Ngantuk,
   4 Lapar) — berguna untuk uji animasi tanpa WiFi/HP,
 - `B<level>|<0/1>\n` baterai iPhone (%) + status mengisi (juga bisa dari web).
+- `X<dbm>\n` ubah daya pancar radio (2–20 dBm) untuk uji jangkauan hotspot;
+  balasan `[rf] tx=...`. Contoh `X19.5`.
+- `Q\n` jeda/aktifkan percobaan WiFi rumah. Saat dijeda radio hanya untuk
+  hotspot — berguna memastikan hotspot terlihat tanpa gangguan STA.
+- `Y\n` coba sambung dengan MAC alternatif, `Y0\n` kembali ke MAC pabrik
+  (untuk menguji router yang memblokir MAC perangkat).
+- `Z<client_id>|<refresh_token>[|<secret>]\n` isi kredensial Spotify lewat
+  kabel; nilainya tidak pernah dicetak balik.
+- `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000}\n` lagu Spotify dari
+  bridge PC (jalan tanpa WiFi; lihat bagian Spotify lewat kabel USB).
+- `R\n` restart ESP32 dari serial.
 
 Notifikasi WA/Telegram/MQTT langsung membuka layar **NOTIF** di OLED (kecuali
 sedang makan atau memilih mood), jadi pesan tidak perlu dicari dengan tombol.
@@ -532,6 +543,26 @@ Kalau `spotify_error` berisi `refresh ditolak`, berarti refresh token dicabut �
 jalankan ulang `spotify_auth.js`. Tanpa WiFi rumah, data terakhir tetap tampil
 tetapi tidak diperbarui.
 
+### Spotify lewat kabel USB (kalau WiFi board bermasalah)
+
+Kalau ESP32 tidak bisa memancar/menyambung WiFi, lagu tetap bisa tampil di OLED:
+bridge PC mengambil lagu dari Spotify lalu mengirimnya lewat COM8. Fitur ini
+menyatu di `bridge_baileys.js` (satu proses, satu port COM8, tidak berebut).
+
+1. Pastikan `bridge/spotify_token.txt` sudah ada (hasil langkah di atas).
+2. Jalankan bridge seperti biasa: `npm start` di folder `bridge`.
+3. Layar **SPOTIFY** (`/menu?pick=spotify`) otomatis menampilkan judul, artis,
+   status play/pause, dan progress bar. Update tiap 10 detik.
+
+Bridge mengirim baris serial `P{"p":1,"t":"judul","a":"artis","pr":...,"du":...}`
+(format JSON supaya judul boleh mengandung karakter apa pun). Kalau PC berhenti
+mengirim >30 detik, status play otomatis berubah jadi `pause`. Data WiFi (kalau
+suatu saat board bisa internet) tetap dipakai sebagai cadangan: bridge yang
+aktif menang, dan polling WiFi berhenti selama data kabel masih segar.
+
+> PC harus menyala dan bridge harus jalan. Token tidak pernah dicetak ke log;
+> file `bridge/spotify_token.txt` tetap gitignored.
+
 ## 8. Kalau ada masalah
 
 | Gejala | Cek |
@@ -547,6 +578,7 @@ tetapi tidak diperbarui.
 | Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, WiFi rumah belum dapat IP; cek Serial `[tg]` (`connect=1`, `http=200`, `body=...`) |
 | Web lewat INDRA tidak terbuka | cek `http://192.168.1.50/` dan `ping 192.168.1.50`; pastikan IP tidak bentrok DHCP; mDNS `mochi-01.local` butuh HP/PC di jaringan yang sama |
 | Hotspot `mochi-dasai` hilang timbul | channel hotspot beda dengan router; samakan `AP_CHANNEL` dengan channel router, jauhkan ESP dari sumber daya lemah |
+| Hotspot **sama sekali** tidak terlihat di HP maupun PC (padahal `[ap] softAP=1`) | uji dengan sketch AP minimal; kalau tetap tak terlihat di jarak <10 cm, pemancar board bermasalah: cek antena (konektor u.FL perlu antena, komponen 0Ω dekat antena), ganti kabel/port USB (catu lemah membuat PA lemah), atau ganti board. Bukan masalah channel/password |
 | Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |

@@ -1,4 +1,4 @@
-// Bridge WhatsApp -> mochi dasai, lewat KABEL USB (serial COM8).
+﻿// Bridge WhatsApp -> mochi dasai, lewat KABEL USB (serial COM8).
 // Memakai Baileys (protokol WA Web langsung, tanpa Chrome/Puppeteer).
 //
 // Cara pakai: npm start  lalu scan QR di WhatsApp > Perangkat tertaut.
@@ -50,6 +50,21 @@ function bukaSerial() {
     esp.on('open', () => {
       console.log(`[serial] terhubung ${ESP_PORT} @ ${BAUD}`);
       kirimJamCuaca();
+    });
+    // Drain log dari ESP supaya buffer tidak menumpuk; tampilkan seperlunya.
+    let rxBuf = '';
+    esp.on('data', (chunk) => {
+      rxBuf += chunk.toString('utf8');
+      let nl;
+      while ((nl = rxBuf.indexOf('\n')) >= 0) {
+        const baris = rxBuf.slice(0, nl).replace(/\r$/, '');
+        rxBuf = rxBuf.slice(nl + 1);
+        if (baris.includes('[sp]') || baris.includes('mulai') ||
+            baris.includes('gagal') || baris.includes('[wifi]')) {
+          console.log(`[esp] ${baris}`);
+        }
+      }
+      if (rxBuf.length > 4096) rxBuf = '';
     });
     esp.on('error', (e) => console.error(`[serial] ${e.message}`));
     esp.on('close', () => console.error('[serial] terputus'));
@@ -136,6 +151,168 @@ async function kirimJamCuaca() {
 }
 
 setInterval(() => { if (esp && esp.isOpen) kirimJamCuaca(); }, SYNC_INTERVAL);
+
+// ---------------- Spotify lewat kabel (tanpa WiFi ESP) ----------------
+// Membaca bridge/spotify_token.txt (hasil spotify_auth.js), polling lagu tiap
+// 10 detik, lalu mengirim satu baris JSON ke ESP: P{"p":1,"t":...}
+// Token tidak pernah dicetak ke layar.
+const SPOTIFY_TOKEN_FILE = require('path').join(__dirname, 'spotify_token.txt');
+const SPOTIFY_POLL_MS = 10000;
+
+let spAccess = '';
+let spAccessUntil = 0;
+let spRefreshTok = '';
+let spClientId = '';
+let spSecret = '';
+let spBusy = false;
+let spPertama = true;
+let spIdleLogged = false;
+
+function bacaKredensialSpotify() {
+  try {
+    const raw = fs.readFileSync(SPOTIFY_TOKEN_FILE, 'utf8');
+    const kv = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+      if (m) kv[m[1]] = m[2];
+    }
+    spClientId = kv.CLIENT_ID || '';
+    spRefreshTok = kv.REFRESH_TOKEN || '';
+    spSecret = kv.CLIENT_SECRET || '';
+    return !!(spClientId && spRefreshTok);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function refreshSpotify() {
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: spRefreshTok,
+    client_id: spClientId,
+  });
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  if (spSecret) {
+    headers.Authorization = 'Basic ' +
+      Buffer.from(`${spClientId}:${spSecret}`).toString('base64');
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 8000);
+  let res;
+  try {
+    res = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST', headers, body, signal: ac.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error(`token HTTP ${res.status}`);
+  const j = await res.json();
+  if (!j.access_token) throw new Error('token kosong');
+  spAccess = j.access_token;
+  spAccessUntil = Date.now() + Math.max(30, (j.expires_in || 3600) - 60) * 1000;
+  if (j.refresh_token && j.refresh_token !== spRefreshTok) {
+    spRefreshTok = j.refresh_token;
+    try {
+      const lines = [`CLIENT_ID=${spClientId}`];
+      if (spSecret) lines.push(`CLIENT_SECRET=${spSecret}`);
+      lines.push(`REFRESH_TOKEN=${spRefreshTok}`);
+      fs.writeFileSync(SPOTIFY_TOKEN_FILE, lines.join('\n') + '\n', { mode: 0o600 });
+    } catch (_) {}
+  }
+}
+
+function kirimSpotify(obj) {
+  const bersih = {
+    p: !!obj.p,
+    t: String(obj.t || '').slice(0, 60),
+    a: String(obj.a || '').slice(0, 60),
+    pr: Math.max(0, obj.pr | 0),
+    du: Math.max(0, obj.du | 0),
+  };
+  if (obj.e) bersih.e = String(obj.e).slice(0, 30);
+  return tulisEsp(`P${JSON.stringify(bersih)}\n`);
+}
+
+// fetch dengan batas waktu supaya polling tidak menggantung.
+async function fetchSpotify(url, opts) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 8000);
+  try {
+    return await fetch(url, { ...opts, signal: ac.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pollSpotify() {
+  if (spBusy || !esp || !esp.isOpen) return;
+  if (!spRefreshTok) {
+    if (!bacaKredensialSpotify()) {
+      if (spPertama) {
+        spPertama = false;
+        console.log('[spotify] bridge/spotify_token.txt belum ada - jalankan spotify_auth.js');
+      }
+      return;
+    }
+    console.log('[spotify] kredensial kabel ditemukan - mulai polling lagu');
+  }
+  spBusy = true;
+  try {
+    if (!spAccess || Date.now() >= spAccessUntil) await refreshSpotify();
+
+    let res = await fetchSpotify(
+      'https://api.spotify.com/v1/me/player/currently-playing',
+      { headers: { Authorization: `Bearer ${spAccess}` } });
+
+    if (res.status === 401) {
+      await refreshSpotify();
+      res = await fetchSpotify(
+        'https://api.spotify.com/v1/me/player/currently-playing',
+        { headers: { Authorization: `Bearer ${spAccess}` } });
+    }
+
+    if (res.status === 204) {          // tidak ada yang diputar
+      if (!spIdleLogged) {
+        spIdleLogged = true;
+        console.log('[spotify] tidak ada lagu diputar (buka Spotify lalu play)');
+      }
+      kirimSpotify({ p: false });
+      return;
+    }
+    if (!res.ok) {
+      console.error(`[spotify] HTTP ${res.status}`);
+      kirimSpotify({ p: false, e: `HTTP ${res.status}` });
+      return;
+    }
+
+    const j = await res.json();
+    const item = j && j.item;
+    if (!item) {
+      kirimSpotify({ p: false });
+      return;
+    }
+    const lagu = {
+      p: !!j.is_playing,
+      t: item.name || '',
+      a: (item.artists && item.artists[0] && item.artists[0].name) || '',
+      pr: j.progress_ms || 0,
+      du: item.duration_ms || 0,
+    };
+    spIdleLogged = false;
+    if (kirimSpotify(lagu)) {
+      console.log(`[spotify] ${lagu.t} - ${lagu.a} (${lagu.p ? 'play' : 'pause'})`);
+    }
+  } catch (e) {
+    console.error(`[spotify] ${e.message}`);
+    kirimSpotify({ p: false, e: 'gagal' });
+  } finally {
+    spBusy = false;
+  }
+}
+
+setInterval(pollSpotify, SPOTIFY_POLL_MS);
+setTimeout(pollSpotify, 4000);        // langsung tampil tanpa menunggu 10 detik
 
 function kirimKeEsp(from, text) {
   if (!esp || !esp.isOpen) {

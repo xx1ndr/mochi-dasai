@@ -14,6 +14,7 @@
 #include <U8g2lib.h>
 #include <WiFi.h>
 #include <esp_wifi.h>          // esp_wifi_set_max_tx_power / esp_wifi_set_ps
+#include <esp_mac.h>           // esp_read_mac() untuk uji blokir MAC router
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
@@ -170,6 +171,7 @@ static double   routeLastLat = 0, routeLastLon = 0;
 static double   navDestLat = NAN, navDestLon = NAN;
 
 static bool     apOk    = false;   // hasil WiFi.softAP()
+static uint8_t  apCh    = AP_CHANNEL;  // channel hotspot, sebaiknya sama dengan router
 static uint32_t frameMs = 0;       // lama kirim 1 frame ke OLED
 static uint16_t frameBytes = 0;    // byte yang benar-benar dikirim ke OLED
 
@@ -501,6 +503,11 @@ static bool    wifiHaveAp  = false;
 static uint8_t wifiChannel = 0;
 static uint8_t wifiBssid[6] = {0};
 
+// Mac asli dari eFuse, disimpan saat boot supaya bisa dikembalikan (perintah Y0).
+static uint8_t staMacAsli[6] = {0};
+// true = berhenti mencoba WiFi rumah (radio khusus hotspot). Perintah Q.
+static bool    staPaused   = false;
+
 // Scan sekali untuk mendapat channel + BSSID. Menyambung dengan BSSID yang
 // dipatok menghindari "reason=201 NO_AP_FOUND" yang muncul saat driver
 // gagal menemukan AP-nya sendiri di tengah proses connect.
@@ -531,21 +538,24 @@ static void findAp() {
 
 static void wifiTask() {
   if (AP_ONLY) return;                 // mode hotspot saja: tidak perlu router
+  if (staPaused) return;               // STA dijeda lewat perintah Q
   static uint32_t lastTry = 0;
   static uint8_t  tries   = 0;
 
   if (WiFi.status() == WL_CONNECTED) { tries = 0; return; }
-  // Retry terbatas (auto-reconnect driver dimatikan). Setelah 6 gagal, jeda
-  // 10 menit supaya beacon hotspot tidak terganggu terus-menerus.
+  // Auto-reconnect driver dimatikan. 6 percobaan pertama tiap 10 detik, lalu
+  // tiap 60 detik (bukan 10 menit) supaya cepat pulih setelah router reboot
+  // atau pindah channel.
   uint32_t now = millis();
-  uint32_t interval = (tries < 6) ? 10000UL : 600000UL;
+  uint32_t interval = (tries < 6) ? 10000UL : 60000UL;
   if (lastTry && now - lastTry < interval) return;
   lastTry = now;
-  tries++;
+  if (tries < 250) tries++;
 
   Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", WIFI_SSID, tries);
   WiFi.setAutoReconnect(false);
-  if (tries == 1) findAp();
+  // Scan sudah dilakukan sekali di setup(); scan ulang di sini hanya membuat
+  // radio pindah channel dan mengganggu beacon hotspot.
 
 #if WIFI_STATIC_IP
   // IP tetap di WiFi rumah: http://192.168.1.50/ selalu sama. AP hotspot tetap
@@ -562,7 +572,7 @@ static void wifiTask() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 
   if (tries == 6)
-    Serial.println("[wifi] 6x gagal -> jeda 10 menit, hotspot tetap jalan");
+    Serial.println("[wifi] 6x gagal -> tetap dicoba tiap 60 detik, hotspot tetap jalan");
 }
 
 static void timeTask() {
@@ -991,9 +1001,16 @@ static uint32_t spProgress   = 0;
 static uint32_t spDuration   = 0;
 static uint32_t spUpdated    = 0;
 static const char* spError   = "-";
+// Buffer untuk pesan error dari kabel (isi JsonDocument tidak boleh dipakai
+// setelah handler selesai).
+static char     spErrorUsb[32] = "-";
+// Diisi PC lewat kabel (perintah P) saat ESP tidak bisa internet.
+static bool     spFromUsb    = false;
+static uint32_t spUsbAt      = 0;
 
+// Client secret opsional: helper memakai PKCE, jadi cukup ID + refresh token.
 static bool spotifyConfigured() {
-  return spId[0] && spSecret[0] && spRefresh[0];
+  return spId[0] && spRefresh[0];
 }
 
 static void setSpotifyCredentials(const String& id, const String& secret,
@@ -1016,6 +1033,7 @@ static void clearSpotifyCredentials() {
   spHaveTrack = spPlaying = false;
   spTitle[0] = spArtist[0] = 0;
   spProgress = spDuration = 0;
+  spFromUsb = false; spUsbAt = 0;
   prefs.remove("spid"); prefs.remove("spsec"); prefs.remove("sprt");
   Serial.println("[sp] kredensial dihapus");
 }
@@ -1026,9 +1044,15 @@ static bool spotifyRefresh(WiFiClientSecure& tls) {
 
   String body = "grant_type=refresh_token&refresh_token=" +
                 urlEncode(String(spRefresh));
-  String headers = "Authorization: Basic " +
-                   base64Encode(String(spId) + ":" + String(spSecret)) +
-                   "\r\nContent-Type: application/x-www-form-urlencoded\r\n";
+  String headers = "Content-Type: application/x-www-form-urlencoded\r\n";
+  if (spSecret[0]) {
+    // App confidential: tukar token pakai Basic auth.
+    headers = "Authorization: Basic " +
+              base64Encode(String(spId) + ":" + String(spSecret)) + "\r\n" + headers;
+  } else {
+    // App publik/PKCE: cukup client_id di body, tanpa secret.
+    body += "&client_id=" + urlEncode(String(spId));
+  }
   String resp;
   int code = 0;
   if (!httpsRaw(tls, "sp", "accounts.spotify.com", "POST", "/api/token",
@@ -1069,6 +1093,8 @@ static void spotifyTask(WiFiClientSecure& tls) {
   }
   if (!spotifyConfigured()) return;
   if (WiFi.status() != WL_CONNECTED) return;
+  // Kalau PC sedang mengirim lagu lewat kabel, jangan rebutan dengan polling.
+  if (spFromUsb && millis() - spUsbAt < 20000) return;
 
   uint32_t now = millis();
   if (lastTry && now - lastTry < wait) return;
@@ -1673,13 +1699,15 @@ static void drawBattery() {
 
 static void drawSpotify() {
   char b[24];
+  // Data dari kabel dianggap basi kalau PC berhenti mengirim >30 detik.
+  bool playing = spPlaying && (!spFromUsb || millis() - spUsbAt < 30000);
   oled.setFont(u8g2_font_6x10_tf);
   oled.drawStr(0, 10, "SPOTIFY");
   oled.setFont(u8g2_font_5x7_tf);
-  oled.drawStr(128 - oled.getStrWidth(spPlaying ? "play" : "pause"), 10,
-               spPlaying ? "play" : "pause");
+  oled.drawStr(128 - oled.getStrWidth(playing ? "play" : "pause"), 10,
+               playing ? "play" : "pause");
 
-  if (!spotifyConfigured()) {
+  if (!spotifyConfigured() && !spHaveTrack) {
     oled.drawStr(0, 28, "belum ada kredensial");
     oled.drawStr(0, 38, "isi lewat web mochi");
     oled.drawStr(0, 48, "halaman Spotify");
@@ -1697,7 +1725,7 @@ static void drawSpotify() {
   drawTrunc(0, 32, spArtist, 20);
 
   uint32_t pos = spProgress;
-  if (spPlaying && spUpdated) {
+  if (playing && spUpdated) {
     uint32_t age = (millis() - spUpdated) / 1000;
     if (age < 300) pos += age * 1000UL;
   }
@@ -1716,7 +1744,7 @@ static void drawSpotify() {
   oled.drawFrame(0, 50, 118, 7);
   int filled = spDuration ? (int)(116UL * pos / spDuration) : 0;
   if (filled > 1) oled.drawBox(1, 51, filled, 5);
-  oled.drawStr(0, 63, spPlaying ? "sedang diputar" : "dijeda");
+  oled.drawStr(0, 63, playing ? "sedang diputar" : "dijeda");
 }
 
 static void drawSys() {
@@ -1992,6 +2020,8 @@ static void updateButton() {
 //   M<0..4>\n                         ganti mood (0 Senang ... 4 Lapar)
 //   B<level>|<0/1>\n                 baterai iPhone (%) + status mengisi
 //   K<token>\n                       token bot Telegram (disimpan di NVS)
+//   P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000}\n
+//                                    lagu Spotify dari PC (tanpa WiFi)
 static void handleSerialLine(const char* line) {
   char kind = line[0];
   const char* p = line + 1;
@@ -2047,6 +2077,117 @@ static void handleSerialLine(const char* line) {
   if (kind == 'K' || kind == 'k') {
     setTelegramToken(p);
     return;
+  }
+
+  // X<dbm> : ubah daya pancar radio untuk uji jangkauan/beacon.
+  // Contoh: X19.5 (maks 20 dBm, min 2 dBm).
+  if (kind == 'X' || kind == 'x') {
+    float dbm = atof(p);
+    if (dbm < 2.f)  dbm = 2.f;
+    if (dbm > 20.f) dbm = 20.f;
+    esp_err_t e = esp_wifi_set_max_tx_power((int8_t)(dbm * 4.f));
+    int8_t got = 0;
+    esp_wifi_get_max_tx_power(&got);
+    Serial.printf("[rf] tx=%.2f dBm err=%s baca=%.2f dBm\n",
+                  dbm, esp_err_to_name(e), got / 4.0f);
+    return;
+  }
+
+  // Z<client_id>|<refresh_token>[|<secret>] : isi kredensial Spotify lewat
+  // kabel (tanpa web/WiFi). Nilai tidak pernah dicetak balik.
+  if (kind == 'Z' || kind == 'z') {
+    char cid[96] = "", rt[320] = "", sec[128] = "";
+    const char* q = p;
+    char* dst[3] = { cid, rt, sec };
+    size_t cap[3] = { sizeof(cid), sizeof(rt), sizeof(sec) };
+    for (int i = 0; i < 3 && q; ++i) {
+      const char* bar = strchr(q, '|');
+      size_t len = bar ? (size_t)(bar - q) : strlen(q);
+      if (len >= cap[i]) len = cap[i] - 1;
+      memcpy(dst[i], q, len);
+      dst[i][len] = 0;
+      q = bar ? bar + 1 : nullptr;
+    }
+    if (strlen(cid) > 10 && strlen(rt) > 20) {
+      setSpotifyCredentials(cid, sec, rt);
+      Serial.println("[sp] kredensial dari kabel disimpan");
+    } else {
+      Serial.println("[sp] format: Z<client_id>|<refresh_token>");
+    }
+    return;
+  }
+
+  // Q : jeda/aktifkan lagi percobaan WiFi rumah. Saat dijeda, radio hanya
+  // melayani hotspot -> kalau hotspot jadi terlihat, penyebabnya rebutan radio.
+  if (kind == 'Q' || kind == 'q') {
+    staPaused = !staPaused;
+    if (staPaused) {
+      WiFi.disconnect(false);   // putuskan link, mode AP+STA tetap (AP-only tidak memancar di board ini)
+      Serial.println("[wifi] STA dijeda, radio khusus hotspot (kirim Q lagi untuk aktif)");
+    } else {
+      Serial.println("[wifi] STA aktif lagi");
+    }
+    return;
+  }
+
+  // Y / Y0 : uji blokir MAC di router. Y = pakai MAC alternatif, Y0 = MAC asli.
+  if (kind == 'Y' || kind == 'y') {
+    uint8_t mac[6];
+    bool asli = (p && p[0] == '0');
+    if (asli) {
+      memcpy(mac, staMacAsli, 6);
+    } else {
+      mac[0] = 0x02; mac[1] = 0x4D; mac[2] = 0x4F;
+      mac[3] = 0x43; mac[4] = 0x48; mac[5] = 0x49;   // "02:MOCHI"
+    }
+    staPaused = false;
+    // esp_wifi_set_mac menolak kalau mode tidak memuat STA (mis. setelah
+    // disconnect(true) yang menyisakan AP-only). Pastikan AP+STA dulu.
+    WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
+    WiFi.disconnect(false);
+    delay(300);
+    esp_err_t e = esp_wifi_set_mac(WIFI_IF_STA, mac);
+    Serial.printf("[mac] %s %02X:%02X:%02X:%02X:%02X:%02X set=%s\n",
+                  asli ? "kembali ke MAC asli" : "MAC uji",
+                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                  esp_err_to_name(e));
+    delay(200);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    return;
+  }
+
+  // P{json} : lagu Spotify dikirim PC lewat kabel. Dipakai saat ESP tidak
+  // punya internet (mis. board hanya USB). Format JSON supaya judul/artis
+  // boleh mengandung karakter apa pun.
+  if (kind == 'P' || kind == 'p') {
+    JsonDocument doc;
+    if (deserializeJson(doc, p)) {
+      Serial.println("[sp] json usb salah");
+      return;
+    }
+    sanitize(spTitle,  sizeof(spTitle),  doc["t"]  | "");
+    sanitize(spArtist, sizeof(spArtist), doc["a"]  | "");
+    const char* err = doc["e"] | "";
+    spPlaying  = doc["p"] | false;
+    spProgress = doc["pr"] | 0UL;
+    spDuration = doc["du"] | 0UL;
+    spHaveTrack = spTitle[0] != 0;
+    spUpdated  = millis();
+    spFromUsb  = true;
+    spUsbAt    = millis();
+    snprintf(spErrorUsb, sizeof(spErrorUsb), "%s", (err && *err) ? err : "-");
+    spError    = spErrorUsb;
+    Serial.printf("[sp] usb: %s - %s (%s)\n",
+                  spTitle[0] ? spTitle : "(kosong)",
+                  spArtist[0] ? spArtist : "-",
+                  spPlaying ? "play" : "pause");
+    return;
+  }
+
+  if (kind == 'R' || kind == 'r') {
+    Serial.println("[sys] restart dari serial");
+    delay(150);
+    ESP.restart();
   }
 
   if (kind == 'W' || kind == 'w') {
@@ -2236,16 +2377,16 @@ a{color:#3ddc97}
 <button class=alt onclick="fetch('/telegram?clear=1').then(r=>r.json()).then(()=>tgUpd())">Hapus token</button>
 <h3>Spotify <span id=spNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
-  Isi client ID + client secret dari Spotify Developer Dashboard dan refresh
-  token (cara membuatnya ada di README). Tersimpan di NVS, tidak pernah
-  dikirim balik ke browser. Lagu tampil di layar <b>SPOTIFY</b> di OLED.
+  Cara paling gampang: jalankan <code>bridge/spotify_auth.js</code> di PC.
+  Script itu membuat refresh token sekaligus mengisinya ke mochi otomatis.
+  Kalau mau isi manual, cukup Client ID + Refresh token di bawah. Tersimpan di
+  NVS dan tidak pernah dikirim balik ke browser.
 </p>
 <p id=spTrack style="font-size:13px;color:#3ddc97">-</p>
 <form onsubmit="event.preventDefault();
-  fetch('/spotify?cid='+encodeURIComponent(spcid.value)+'&secret='+encodeURIComponent(spsec.value)+'&refresh='+encodeURIComponent(sprt.value))
-  .then(r=>r.json()).then(()=>{spcid.value='';spsec.value='';sprt.value='';upd()})">
+  fetch('/spotify?cid='+encodeURIComponent(spcid.value)+'&refresh='+encodeURIComponent(sprt.value))
+  .then(r=>r.json()).then(()=>{spcid.value='';sprt.value='';upd()})">
   <input id=spcid placeholder="client ID">
-  <input id=spsec type=password placeholder="client secret">
   <input id=sprt type=password placeholder="refresh token">
   <button>Simpan Spotify</button>
 </form>
@@ -3184,15 +3325,15 @@ static void setupWeb() {
     web.send(200, "application/json", out);
   });
 
-  // Spotify: /spotify?cid=...&secret=...&refresh=...  atau /spotify?clear=1
+  // Spotify: /spotify?cid=...&refresh=...  (secret opsional)  atau /spotify?clear=1
   // Kredensial tidak dikirim balik, hanya status + lagu yang sedang diputar.
   web.on("/spotify", HTTP_GET, []() {
     if (web.hasArg("clear")) {
       clearSpotifyCredentials();
-    } else if (web.hasArg("cid") && web.hasArg("secret") && web.hasArg("refresh")) {
+    } else if (web.hasArg("cid") && web.hasArg("refresh")) {
       String cid = web.arg("cid"), sec = web.arg("secret"), ref = web.arg("refresh");
       cid.trim(); sec.trim(); ref.trim();
-      if (cid.length() > 10 && sec.length() > 10 && ref.length() > 20)
+      if (cid.length() > 10 && ref.length() > 20)
         setSpotifyCredentials(cid, sec, ref);
     }
     JsonDocument doc;
@@ -3204,6 +3345,7 @@ static void setupWeb() {
     doc["progress_ms"]= spProgress;
     doc["duration_ms"]= spDuration;
     doc["error"]      = spError;
+    doc["src"]        = spFromUsb ? "usb" : "wifi";
     String out;
     serializeJson(doc, out);
     web.send(200, "application/json", out);
@@ -3304,6 +3446,7 @@ static void setupWeb() {
     doc["spotify_progress_ms"]= spProgress;
     doc["spotify_duration_ms"]= spDuration;
     doc["spotify_error"]      = spError;
+    doc["spotify_src"]        = spFromUsb ? "usb" : "wifi";
 
     doc["nav"]      = navActive() ? navText(nav.kind) : "";
     doc["nav_dist"] = navActive() ? nav.dist : 0;
@@ -3432,19 +3575,48 @@ void setup() {
   }
   faceStartFrame = 0;                   // lanjut ke idle normal dari frame 0
 
-  // ---- hotspot sendiri (selalu nyala, HP bisa langsung connect)
-  // Catatan: dulu di sini ada WiFi.scanNetworks() untuk diagnosa. Scan bikin
-  // radio pindah mode STA<->AP dan sering mengganggu AP, jadi dihapus.
+  // ---- WiFi: sambung ke router DULU, hotspot dinyalakan setelah itu.
+  // ESP32-C3 hanya punya satu radio. Kalau AP dinyalakan lebih dulu lalu STA
+  // mencoba connect, radio berebut: beacon hotspot hilang-hidup dan handshake
+  // WPA putus (reason=2 AUTH_EXPIRE).
   WiFi.persistent(false);              // jangan tulis kredensial ke NVS
-  WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
   WiFi.setHostname(DEVICE_ID);
+  esp_read_mac(staMacAsli, ESP_MAC_WIFI_STA);   // MAC pabrik, untuk perintah Y0
+
+  bool staLink = false;
+  if (!AP_ONLY && strlen(WIFI_SSID) > 0) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);
+    WiFi.onEvent(onWifiEvent);
+    findAp();
+#if WIFI_STATIC_IP
+    // IP tetap di WiFi rumah: http://192.168.1.50/ selalu sama.
+    WiFi.config(IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_IP_OCT4),
+                IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_GW_OCT4),
+                IPAddress(255, 255, 255, 0),
+                IPAddress(8, 8, 8, WIFI_DNS1_OCT4),
+                IPAddress(1, 1, 1, WIFI_DNS2_OCT4));
+#endif
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    for (int i = 0; i < 80; ++i) {        // tunggu maksimal ~8 detik
+      if (WiFi.status() == WL_CONNECTED) { staLink = true; break; }
+      delay(100);
+    }
+    Serial.printf("[wifi] awal: %s\n",
+                  staLink ? "tersambung" : "belum, hotspot tetap dinyalakan");
+  }
+
+  // ---- hotspot sendiri (selalu nyala, HP bisa langsung connect)
+  uint8_t staCh = (uint8_t)WiFi.channel();   // baca sebelum ganti mode
+  WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
+  if (staLink && staCh) apCh = staCh;        // ikut channel router supaya beacon keluar
 
   // Turunkan daya pancar SEBELUM AP start. Di board Super Mini, 19 dBm bikin
   // arus puncak WiFi tinggi -> catu USB drop -> hotspot hilang sendiri.
   esp_err_t e1 = esp_wifi_set_max_tx_power((int8_t)AP_TX_POWER);
   Serial.printf("[ap] set tx (sebelum AP) = 0x%x %s\n", (int)e1, esp_err_to_name(e1));
 
-  if (strlen(AP_PASS) >= 8) apOk = WiFi.softAP(AP_SSID, AP_PASS, 11, false, 4);
+  if (strlen(AP_PASS) >= 8) apOk = WiFi.softAP(AP_SSID, AP_PASS, apCh, false, 4);
   else                      apOk = WiFi.softAP(AP_SSID);
 
   // Set ulang setelah AP start (driver bisa menimpa saat start).
@@ -3456,7 +3628,7 @@ void setup() {
                 (int)e2, (int)e3, (int)(txNow / 4));
 
   Serial.printf("[ap] softAP=%d  \"%s\"  ch%d  ip=%s\n",
-                (int)apOk, AP_SSID, WiFi.channel(),
+                (int)apOk, AP_SSID, apCh,
                 WiFi.softAPIP().toString().c_str());
   if (!apOk) Serial.println("[ap] GAGAL bikin hotspot!");
 
@@ -3475,8 +3647,7 @@ void setup() {
   }
 
   if (!AP_ONLY) {
-    WiFi.setAutoReconnect(false);   // reconnect diatur wifiTask() dengan jeda
-    WiFi.onEvent(onWifiEvent);
+    // setAutoReconnect/onEvent sudah dipasang saat STA disambungkan di setup().
   }
 
   // zona waktu dipakai juga saat jam dikirim dari browser (tanpa internet)
@@ -3563,11 +3734,13 @@ void loop() {
     static uint32_t lastApCheck = 0;
     if (millis() - lastApCheck > 20000) {
       lastApCheck = millis();
-      if (WiFi.channel() == 0 || !apOk) {
+      // Jangan cek WiFi.channel(): di mode AP+STA itu channel STA dan bisa 0
+      // saat belum tersambung -> hotspot malah di-restart terus (hilang).
+      if (WiFi.softAPIP() == IPAddress(0, 0, 0, 0) || !apOk) {
         Serial.println("[ap] hotspot mati, hidupkan ulang...");
         WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
         apOk = (strlen(AP_PASS) >= 8)
-                 ? WiFi.softAP(AP_SSID, AP_PASS, 11, false, 4)
+                 ? WiFi.softAP(AP_SSID, AP_PASS, apCh, false, 4)
                  : WiFi.softAP(AP_SSID);
         // Daya sudah diatur saat boot. Jangan panggil esp_wifi_set_max_tx_power()
         // di sini: saat STA sedang connecting ESP-IDF menolak dan error.
