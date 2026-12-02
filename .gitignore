@@ -17,5 +17,17 @@ bridge/baileys_session/
 bridge/qr.txt
 bridge/qr.png
 bridge/bridge_status.txt
-bridge/spotify_token.txt
 bridge/*.log
+
+# Spotify: token, client id/secret lokal (jangan pernah di-commit)
+bridge/spotify_token.txt
+bridge/spotify_client_id.txt
+bridge/*token*.txt
+bridge/*secret*
+bridge/*client_id*
+
+# Cadangan / hasil eksperimen kredensial
+**/*.env
+**/.env
+.env*
+secrets.*

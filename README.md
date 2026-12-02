@@ -234,15 +234,18 @@ terakhir diam-diam mengubah TZ jadi UTC sehingga jam tampil 7 jam lebih awal
 ### Kenapa cuaca butuh WiFi/internet
 
 Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet.
-Hotspot `mochi-dasai` selalu aktif di channel 11 dengan daya 8,5 dBm (13 dBm
-membuat beacon tidak keluar di board ini). WiFi rumah (`INDRA`) dicoba dengan
+Hotspot `mochi-dasai` aktif dengan daya 8,5 dBm (13 dBm membuat beacon tidak
+keluar di board ini). Channel hotspot **disamakan dengan router** (`AP_CHANNEL`,
+default 6). Ini penting: ESP32-C3 hanya punya satu radio untuk AP + STA, jadi
+kalau channel-nya beda dengan router, radio lompat-lompat → **hotspot hilang**
+dan handshake WPA gagal (`reason=2` AUTH_EXPIRE). Kalau router pindah channel,
+ubah `AP_CHANNEL` di `include/config.h` lalu upload ulang (cek dengan
+`netsh wlan show interfaces`). WiFi rumah (`INDRA`) dicoba dengan
 retry terbatas: 6x tiap 10 detik, lalu jeda 10 menit. Auto-reconnect driver
 tetap dimatikan supaya STA tidak terus-menerus `connecting` dan mengganggu
-beacon. Penyebab lama gagal bukan password, tetapi `WiFi.begin(..., true)`
-(connectHidden) yang memaksa koneksi ke SSID tersembunyi. Kalau router tetap
-menolak, cuaca tidak diperbarui — kirim dari PC lewat serial
-`W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan dari HP
-lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
+beacon. Kalau router tetap menolak, cuaca tidak diperbarui — kirim dari PC lewat
+serial `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan
+dari HP lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
 
 **Akses web lewat WiFi rumah (`INDRA`)** — ESP32 memakai IP statis
 `192.168.1.50`, jadi halaman web selalu di `http://192.168.1.50/`.
@@ -263,6 +266,7 @@ Sensor TTP223 sudah diaktifkan di `include/config.h`:
 | `AUTO_ROTATE_MS` | `0` | `0` = mati (disarankan supaya tidak bertabrakan dengan menu) |
 | `HUNGER_SEC` | `3600` | detik sampai mochi lapar setelah terakhir makan |
 | `AP_ONLY` | `0` | hotspot + STA; retry WiFi rumah dibatasi 6x/10 detik lalu jeda 10 menit |
+| `AP_CHANNEL` | `6` | channel hotspot; samakan dengan channel router supaya hotspot tidak hilang |
 | `WIFI_STATIC_IP` | `1` | STA pakai IP tetap `192.168.1.50` agar web selalu di alamat yang sama |
 
 Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
@@ -491,40 +495,42 @@ yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED: judul, artis,
 status play/pause, dan progress bar. Data di-update tiap ~10 detik; access token
 di-refresh otomatis.
 
-### Cara dapat kredensial (sekali saja)
+### Cara menghubungkan (satu perintah)
 
-1. Buka `https://developer.spotify.com/dashboard` → **Create app**.
-2. Salin **Client ID** dan **Client secret**.
-3. Di halaman app → **Edit settings** → **Redirect URIs**, tambahkan persis
-   `http://127.0.0.1:8888/callback`.
-4. Di PC, jalankan helper (Node.js sudah ada di `D:\nodejs`):
+1. Buka `https://developer.spotify.com/dashboard` → **Create app** → salin
+   **Client ID**.
+2. Di app itu → **Edit settings** → **Redirect URIs**, tambahkan persis
+   `http://127.0.0.1:8888/callback` → **Save**.
+3. Di PC, jalankan (ganti `<client_id>` dengan punya kamu):
 
    ```powershell
-   $env:SPOTIFY_CLIENT_ID='client_id_kamu'
-   $env:SPOTIFY_CLIENT_SECRET='client_secret_kamu'
-   & 'D:\nodejs\node.exe' 'C:\mochi-dasai\bridge\spotify_auth.js'
+   & 'D:\nodejs\node.exe' 'C:\mochi-dasai\bridge\spotify_auth.js' <client_id>
    ```
 
-5. Browser akan terbuka untuk login & izinkan akses. Setelah selesai, helper
-   menulis `bridge/spotify_token.txt` (sudah gitignored).
-6. Buka `http://192.168.1.50/` → bagian **Spotify** → tempel Client ID, Client
-   secret, dan Refresh token → **Simpan Spotify**.
-7. Tekan **Tampilkan lagu di OLED** (atau `/menu?pick=spotify`).
+4. Browser terbuka → login Spotify → **Agree**. Selesai.
 
-Kredensial tersimpan di NVS, tidak pernah dikirim balik ke browser maupun
-dicatat di Serial. Refresh token yang diganti Spotify juga disimpan ulang
-otomatis. Scope yang diminta: `user-read-currently-playing` dan
+Script otomatis menukar izin jadi refresh token, lalu **mengisi sendiri**
+Client ID + refresh token ke mochi (`http://192.168.1.50/spotify`). Tidak ada
+yang perlu di-copy/paste, dan client secret tidak wajib (memakai PKCE).
+
+Setelah itu putar lagu dan tekan **Tampilkan lagu di OLED** (atau
+`/menu?pick=spotify`). Kalau perlu mengulang, jalankan perintah yang sama lagi.
+
+Kredensial tersimpan di NVS dan tidak pernah dikirim balik ke browser maupun
+dicatat di Serial. File bantu `bridge/spotify_token.txt` dan
+`bridge/spotify_client_id.txt` sudah gitignored. Refresh token yang diganti
+Spotify juga disimpan ulang otomatis. Scope: `user-read-currently-playing` dan
 `user-read-playback-state`.
 
 | Endpoint | Fungsi |
 |---|---|
 | `/spotify` | status koneksi + lagu saat ini (tanpa kredensial) |
-| `/spotify?cid=...&secret=...&refresh=...` | simpan kredensial |
+| `/spotify?cid=...&refresh=...` | simpan kredensial (secret opsional) |
 | `/spotify?clear=1` | hapus kredensial |
 
 Kalau `spotify_error` berisi `refresh ditolak`, berarti refresh token dicabut —
-ulangi langkah 4–6. Tanpa WiFi rumah, data terakhir tetap tampil tetapi tidak
-diperbarui.
+jalankan ulang `spotify_auth.js`. Tanpa WiFi rumah, data terakhir tetap tampil
+tetapi tidak diperbarui.
 
 ## 8. Kalau ada masalah
 
@@ -540,6 +546,7 @@ diperbarui.
 | Lokasi kosong | kirim lokasi HP lewat `/location?src=hp` (butuh HTTPS), biarkan pakai geolokasi IP, atau isi manual `/location?lat=...&lon=...` |
 | Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, WiFi rumah belum dapat IP; cek Serial `[tg]` (`connect=1`, `http=200`, `body=...`) |
 | Web lewat INDRA tidak terbuka | cek `http://192.168.1.50/` dan `ping 192.168.1.50`; pastikan IP tidak bentrok DHCP; mDNS `mochi-01.local` butuh HP/PC di jaringan yang sama |
+| Hotspot `mochi-dasai` hilang timbul | channel hotspot beda dengan router; samakan `AP_CHANNEL` dengan channel router, jauhkan ESP dari sumber daya lemah |
 | Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |
@@ -646,8 +653,8 @@ http://192.168.4.1/nav?kind=left&dist=200&road=Jl.%20Sudirman
 ```
 
 > Alamat: `192.168.4.1` — HP/PC harus tersambung ke hotspot `mochi-dasai`
-> (password `mochi1234`, channel 11). Alamat LAN (`192.168.1.x`) hanya muncul
-> kalau ESP berhasil join WiFi rumah saat boot.
+> (password `mochi1234`, channel sama dengan `AP_CHANNEL`). Alamat LAN
+> (`192.168.1.x`) hanya muncul kalau ESP berhasil join WiFi rumah saat boot.
 
 | Parameter | Isi |
 |---|---|
