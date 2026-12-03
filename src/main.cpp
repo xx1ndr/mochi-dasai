@@ -285,6 +285,33 @@ static void nvsBegin() { prefs.begin("mochi", false); }
 static uint32_t nvsGet(const char* key, uint32_t def) { return prefs.getUInt(key, def); }
 static void nvsSet(const char* key, uint32_t val) { prefs.putUInt(key, val); }
 
+// Diagnosa daya: jumlah boot dan penyebab reset terakhir. Kalau board dicabut
+// dari USB lalu hidup dari baterai, angka ini naik; kalau malah mati total,
+// angkanya tidak berubah (berarti memang tidak dapat daya).
+static uint32_t bootCount = 0;
+static uint8_t  lastWifiReason = 0;      // reason dari event STA_DISCONNECTED
+
+static const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:   return "power-on";
+    case ESP_RST_EXT:       return "ext-pin";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_INT_WDT:   return "int-wdt";
+    case ESP_RST_TASK_WDT:  return "task-wdt";
+    case ESP_RST_WDT:       return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deep-sleep";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "sdio";
+    case ESP_RST_USB:       return "usb";
+    case ESP_RST_JTAG:      return "jtag";
+    case ESP_RST_EFUSE:     return "efuse";
+    case ESP_RST_PWR_GLITCH:return "power-glitch";
+    case ESP_RST_CPU_LOCKUP:return "cpu-lockup";
+    default:                return "tidak-diketahui";
+  }
+}
+
 /* Simpan baterai HP. level -1 berarti "hapus data". */
 static void setPhoneBattery(int level, bool charging) {
   if (level < 0 || level > 100) return;
@@ -496,6 +523,7 @@ static void onMenuSelect() {
 // ------------------------------------------------------------ WiFi / waktu
 static void onWifiEvent(WiFiEvent_t ev, WiFiEventInfo_t info) {
   if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    lastWifiReason = info.wifi_sta_disconnected.reason;
     Serial.printf("[wifi] putus, reason=%u\n",
                   (unsigned)info.wifi_sta_disconnected.reason);
   } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
@@ -608,7 +636,7 @@ static void wifiTask() {
 
   // Sambung biasa. Mematok channel+BSSID/hidden pernah membuat driver
   // menggantung di "connecting" tanpa event apa pun.
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(staSsid, staPass);   // pakai kredensial NVS, bukan config lama
 
   if (tries == 6)
     Serial.println("[wifi] 6x gagal -> tetap dicoba tiap 60 detik, hotspot tetap jalan");
@@ -1759,6 +1787,10 @@ static void networkPollingTask(void*) {
     spotifyTask(tls);
     artTask(tls);
     lyricsTask(tls);
+#if AUTO_IP_GEO
+    geoIpTask();      // dipindah dari loop(): HTTP bisa memblokir ~7 detik
+#endif
+    weatherTask();    // sama; kalau di loop(), halaman web ikut tersendat
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
@@ -4383,6 +4415,11 @@ static void setupWeb() {
   web.on("/api/status", HTTP_GET, []() {
     JsonDocument doc;
     doc["uptime_s"] = millis() / 1000;
+    doc["boot_count"] = bootCount;
+    doc["reset"]    = resetReasonName(esp_reset_reason());
+    doc["wifi_status"] = (int)WiFi.status();
+    doc["wifi_reason"] = lastWifiReason;
+    doc["sta_paused"]  = staPaused;
     doc["ap"]       = WiFi.softAPIP().toString();
     doc["ip"]       = WiFi.localIP().toString();
     doc["rssi"]     = WiFi.RSSI();
@@ -4488,6 +4525,12 @@ void setup() {
 
   // mood & waktu makan diambil dari NVS supaya tetap ingat setelah reboot
   nvsBegin();
+  bootCount = nvsGet("bootcnt", 0) + 1;
+  nvsSet("bootcnt", bootCount);
+  Serial.printf("[boot] #%lu reset=%s heap=%u\n",
+                (unsigned long)bootCount,
+                resetReasonName(esp_reset_reason()),
+                (unsigned)ESP.getFreeHeap());
   muatWifiCreds();
   uint32_t storedMood = nvsGet("mood", 0);
   if (storedMood >= (uint32_t)Mood::Count) storedMood = 0;
@@ -4691,10 +4734,8 @@ void loop() {
   }
   timeTask();
   updateHunger();
-#if AUTO_IP_GEO
-  geoIpTask();
-#endif
-  weatherTask();
+  // geoIpTask/weatherTask sudah dipindah ke networkPollingTask supaya fetch
+  // HTTPS tidak memblokir loop() dan halaman web tetap cepat.
   web.handleClient();
 
   static bool radioReady = false;

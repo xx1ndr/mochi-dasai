@@ -274,6 +274,12 @@ Catatan:
 - Kalau salah password, board tetap menyalakan hotspot `mochi-dasai` — sambung
   HP ke hotspot itu lalu perbaiki di `192.168.4.1/wifi`.
 - **Kembali ke setelan config.h** menghapus kredensial NVS.
+- Web lewat WiFi **tidak butuh kabel USB**, tetapi board tetap butuh daya.
+  Setelah upload selesai, cabut USB lalu nyalakan **sakelar baterai**; beri
+  waktu ~10–20 detik sampai WiFi tersambung lagi. Kalau OLED mati setelah USB
+  dicabut, berarti board belum mendapat daya dari baterai (bukan masalah web).
+- Halaman utama sekarang tetap responsif karena ambil cuaca/geolokasi dipindah
+  ke task jaringan, tidak lagi memblokir server web.
 
 ### Kontrol sensor sentuh & konfigurasi
 
@@ -317,7 +323,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
 | `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
-| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), dll |
+| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `wifi_status`, `wifi_reason`, `sta_paused`), dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |
@@ -659,6 +665,7 @@ dipakai lagi begitu board tersambung ke WiFi.
 | Lokasi kosong | kirim lokasi HP lewat `/location?src=hp` (butuh HTTPS), biarkan pakai geolokasi IP, atau isi manual `/location?lat=...&lon=...` |
 | Telegram tidak masuk | token salah/kedaluwarsa, bot belum di-`/start`, WiFi rumah belum dapat IP; cek Serial `[tg]` (`connect=1`, `http=200`, `body=...`) |
 | Web lewat INDRA tidak terbuka | cek `http://192.168.1.50/` dan `ping 192.168.1.50`; pastikan IP tidak bentrok DHCP; mDNS `mochi-01.local` butuh HP/PC di jaringan yang sama |
+| Web hanya jalan saat kabel USB dicolok | bukan syarat web, tapi daya. Cabut USB lalu nyalakan sakelar baterai; kalau OLED mati berarti board tidak dapat daya. Cek `boot_count`/`reset` di `/api/status` setelah hidup lagi: `reset: power-on`/`brownout` = board memang boot ulang |
 | Hotspot `mochi-dasai` hilang timbul | channel hotspot beda dengan router; samakan `AP_CHANNEL` dengan channel router, jauhkan ESP dari sumber daya lemah |
 | Hotspot **sama sekali** tidak terlihat di HP maupun PC (padahal `[ap] softAP=1`) | uji dengan sketch AP minimal; kalau tetap tak terlihat di jarak <10 cm, pemancar board bermasalah: cek antena (konektor u.FL perlu antena, komponen 0Ω dekat antena), ganti kabel/port USB (catu lemah membuat PA lemah), atau ganti board. Bukan masalah channel/password |
 | Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
