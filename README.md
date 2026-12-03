@@ -20,8 +20,10 @@ Sensor sentuh **TTP223** dipasang di GPIO3:
   elus 3 kali membuatnya sedih; sedih/ngantuk langsung senang; kalau lapar,
   sekali sentuh langsung diberi makan.
 - **Tahan ±0,7 detik** (dari layar mana pun) = menu: Jam, Cuaca, **Navigasi**,
-  Notif, Ubah mood, Kasih makan, Tutup. Di menu, sentuh = pindah item, tahan = pilih.
-  Di pemilih mood ada pilihan **Batal (ke menu)** supaya selalu bisa kembali.
+  Notif, **Spotify**, **Lirik**, Ubah mood, Kasih makan, Tutup. Menu ditata dua
+  kolom (5 baris) karena itemnya sudah 9. Di menu, sentuh = pindah item,
+  tahan = pilih. Di pemilih mood ada pilihan **Batal (ke menu)** supaya selalu
+  bisa kembali.
 - Mood dan waktu terakhir makan **tersimpan di NVS**, tetap ingat setelah reboot.
   Setelah 1 jam tidak diberi makan, mochi jadi lapar (diatur `HUNGER_SEC`).
 
@@ -30,7 +32,9 @@ tanpa sensor, buka Serial Monitor dan ketik `s` (= sentuh pendek) atau `l`
 (= tahan); reaksi mood/menu sama persis seperti sensor sentuh.
 
 Layar utama: Wajah mochi -> Jam+cuaca -> Navigasi/Lokasi -> Cuaca -> Pesan (WA/TG) -> Sistem.
-Layar tambahan: Menu, Ubah mood, dan Makan (muncul lewat sentuhan).
+Layar tambahan: Menu, Ubah mood, Makan (muncul lewat sentuhan), **Spotify**
+(cover album + judul/artis + progress) dan **Lirik** (lirik tersinkron dari
+lrclib.net).
 
 ---
 
@@ -139,6 +143,8 @@ atau **PlatformIO**. Kode dan config-nya sama, cuma beda cara buka.
    - `U8g2` (olikraus)
    - `ArduinoJson` (Benoit Blanchon) — **harus v7**, kalau dapatnya v6 kode error
    - `PubSubClient` (Nick O'Leary)
+   - `JPEGDEC` (Larry Bank / bitbank2) — decode cover album Spotify
+     (atau lewat CLI: `arduino-cli lib install JPEGDEC`)
 5. Set di menu **Tools**:
    - Board: **ESP32C3 Dev Module**
    - Port: COMx yang muncul setelah board dicolok
@@ -289,8 +295,8 @@ Kalau sensor belum terpasang, layar tetap bisa dikontrol dari HP:
 **menu OLED dari HP**. Tombol **Buka menu di OLED** sama seperti menahan
 sensor ±0,7 detik; **▲/▼** memindah sorotan dan **Pilih yang tersorot**
 menjalankannya. Bisa juga langsung menekan salah satu item (Jam, Cuaca,
-Navigasi, Notif, Spotify, Ubah mood, Kasih makan, Tutup) tanpa perlu menyorot
-dulu.
+Navigasi, Notif, Spotify, Lirik, Ubah mood, Kasih makan, Tutup) tanpa perlu
+menyorot dulu.
 Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 
 | Endpoint | Fungsi |
@@ -298,7 +304,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/menu?open=1` | buka menu OLED di item pertama |
 | `/menu?next=1` / `/menu?prev=1` | sorot item berikutnya / sebelumnya |
 | `/menu?select=1` | jalankan item yang sedang tersorot |
-| `/menu?pick=4` atau `/menu?pick=spotify` | langsung buka + jalankan item (index 0–7 atau nama) |
+| `/menu?pick=4` atau `/menu?pick=spotify` | langsung buka + jalankan item (index 0–8 atau nama: `jam`, `cuaca`, `navigasi`, `notif`, `spotify`, `lirik`, `ubah mood`, `kasih makan`, `tutup`) |
 | `/menu?close=1` | tutup menu, kembali ke wajah |
 | `/next` | pindah ke layar berikutnya |
 | `/refresh` | ambil ulang cuaca + sinkron jam (NTP, zona waktu tetap WIB) |
@@ -311,7 +317,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
 | `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
-| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, dll |
+| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |
@@ -433,10 +439,11 @@ Bridge membuka port `COM8` (115200 baud) dan menulis:
   (untuk menguji router yang memblokir MAC perangkat).
 - `Z<client_id>|<refresh_token>[|<secret>]\n` isi kredensial Spotify lewat
   kabel; nilainya tidak pernah dicetak balik.
-- `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000}\n` lagu Spotify dari
-  bridge PC (jalan tanpa WiFi; lihat bagian Spotify lewat kabel USB).
-- `V\n` layar berikutnya; `V<0..7>\n` langsung pilih layar (0 wajah, 1 jam,
-  2 navigasi, 3 cuaca, 4 notif, 5 spotify, 6 sistem, 7 baterai).
+- `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000,"u":"https://..."}\n`
+  lagu Spotify dari bridge PC (jalan tanpa WiFi; `u` = URL cover opsional,
+  lihat bagian Spotify lewat kabel USB).
+- `V\n` layar berikutnya; `V<0..8>\n` langsung pilih layar (0 wajah, 1 jam,
+  2 navigasi, 3 cuaca, 4 notif, 5 spotify, 6 lirik, 7 sistem, 8 baterai).
 - `F\n` kasih makan (sama dengan tombol `/feed` di web).
 - `C\n` hapus semua notifikasi.
 - `R\n` restart ESP32 dari serial.
@@ -522,10 +529,11 @@ ESP32 menanyakan lagu langsung ke **Spotify Web API** (tanpa PC/bridge), jadi
 jalan juga kalau lagu diputar dari HP. Syaratnya ESP32 tersambung WiFi rumah
 yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED:
 
+- cover album **40x40** di kiri (JPEG dari Spotify di-decode lalu di-dither
+  jadi 1-bit); sementara cover belum siap, tampil piringan hitam berputar,
 - header `SPOTIFY` + ikon play/pause + sumber data (`wifi` atau `USB`),
-- judul besar; kalau kepanjangan otomatis berjalan (marquee) saat lagu diputar,
-- nama artis dengan pemotongan rapi (`..`),
-- progress bar melengkung, waktu berjalan / total durasi,
+- judul sampai **2 baris** (dipotong rapi, bukan marquee) dan nama artis,
+- progress bar, waktu berjalan / total durasi,
 - ekualiser beranimasi saat diputar, tulisan `dijeda` saat pause.
 
 Data di-update tiap ~10 detik; access token di-refresh otomatis. Kalau belum ada
@@ -569,6 +577,26 @@ Kalau `spotify_error` berisi `refresh ditolak`, berarti refresh token dicabut �
 jalankan ulang `spotify_auth.js`. Tanpa WiFi rumah, data terakhir tetap tampil
 tetapi tidak diperbarui.
 
+### Lirik tersinkron (lrclib.net)
+
+Menu **Lirik** (atau `/menu?pick=5`) membuka layar lirik lagu yang sedang
+diputar. ESP32 mengambil sendiri dari **lrclib.net** (`/api/get`) memakai judul,
+artis, dan durasi lagu — tidak perlu API key dan tidak lewat PC.
+
+- Kalau tersedia `syncedLyrics` (format LRC `[mm:ss.xx]`), baris aktif
+  mengikuti posisi lagu; OLED menampilkan baris sebelumnya, baris aktif
+  (huruf lebih besar, boleh 2 baris), lalu 1–2 baris berikutnya.
+- Kalau hanya ada `plainLyrics`, teks dibagi rata sepanjang durasi lagu.
+- Lirik disimpan per lagu; kalau tidak ketemu dicoba lagi tiap ~5 menit.
+  Pengambilan dibatasi 20 detik, plus watchdog 45 detik supaya task polling
+  tidak macet kalau jaringan putus di tengah jalan.
+- Fetch pertama butuh beberapa detik (handshake TLS); selama itu muncul
+  `mencari lirik...`. Baris yang sedang aktif juga tampil di kartu Spotify
+  pada web ESP (`spotify_lyric_now`).
+
+> Lirik butuh internet. Kalau board hanya tersambung USB tanpa WiFi, lagu tetap
+> tampil lewat bridge tetapi lirik tidak bisa diambil.
+
 ### Spotify lewat kabel USB (kalau WiFi board bermasalah)
 
 Kalau ESP32 tidak bisa memancar/menyambung WiFi, lagu tetap bisa tampil di OLED:
@@ -580,11 +608,14 @@ menyatu di `bridge_baileys.js` (satu proses, satu port COM8, tidak berebut).
 3. Layar **SPOTIFY** (`/menu?pick=spotify`) otomatis menampilkan judul, artis,
    status play/pause, dan progress bar. Update tiap 10 detik.
 
-Bridge mengirim baris serial `P{"p":1,"t":"judul","a":"artis","pr":...,"du":...}`
-(format JSON supaya judul boleh mengandung karakter apa pun). Kalau PC berhenti
-mengirim >30 detik, status play otomatis berubah jadi `pause`. Data WiFi (kalau
-suatu saat board bisa internet) tetap dipakai sebagai cadangan: bridge yang
-aktif menang, dan polling WiFi berhenti selama data kabel masih segar.
+Bridge mengirim baris serial
+`P{"p":1,"t":"judul","a":"artis","pr":...,"du":...,"u":"https://..."}`
+(format JSON supaya judul boleh mengandung karakter apa pun). Field `u` berisi
+URL gambar album terkecil; ESP mengunduhnya sendiri lewat WiFi lalu men-decode
+jadi cover di OLED. Kalau PC berhenti mengirim >30 detik, status play otomatis
+berubah jadi `pause`. Data WiFi (kalau suatu saat board bisa internet) tetap
+dipakai sebagai cadangan: bridge yang aktif menang, dan polling WiFi berhenti
+selama data kabel masih segar.
 
 > PC harus menyala dan bridge harus jalan. Token tidak pernah dicetak ke log;
 > file `bridge/spotify_token.txt` tetap gitignored.
@@ -631,6 +662,8 @@ dipakai lagi begitu board tersambung ke WiFi.
 | Hotspot `mochi-dasai` hilang timbul | channel hotspot beda dengan router; samakan `AP_CHANNEL` dengan channel router, jauhkan ESP dari sumber daya lemah |
 | Hotspot **sama sekali** tidak terlihat di HP maupun PC (padahal `[ap] softAP=1`) | uji dengan sketch AP minimal; kalau tetap tak terlihat di jarak <10 cm, pemancar board bermasalah: cek antena (konektor u.FL perlu antena, komponen 0Ω dekat antena), ganti kabel/port USB (catu lemah membuat PA lemah), atau ganti board. Bukan masalah channel/password |
 | Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
+| Cover album tidak muncul | `spotify_cover` harus `true`; butuh heap cukup dan WiFi (gambar diunduh ESP). Kalau gagal terus, cek log `[art]`; piringan berputar adalah cadangan normal |
+| Lirik kosong / `tidak ada` | cek `spotify_lyrics_msg` dan log `[lrc]`; butuh WiFi + lagu yang ada di lrclib.net. Judul/artis yang aneh (fitur, remix) kadang tidak ketemu — coba lagu lain |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |
 | Hotspot muncul lalu hilang | cek log `[ap]`/`[wifi]` di Serial. Penyebab dulu: auto-reconnect STA + tx 13 dBm. Sekarang retry dibatasi, tx 8,5 dBm, ada watchdog AP |

@@ -257,6 +257,8 @@ function kirimSpotify(obj) {
     pr: Math.max(0, obj.pr | 0),
     du: Math.max(0, obj.du | 0),
   };
+  if (obj.img && /^https:\/\//.test(obj.img))
+    bersih.u = String(obj.img).slice(0, 140);
   if (obj.e) bersih.e = String(obj.e).slice(0, 30);
   return tulisEsp(`P${JSON.stringify(bersih)}\n`);
 }
