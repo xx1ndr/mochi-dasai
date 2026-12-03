@@ -241,7 +241,7 @@ kalau channel-nya beda dengan router, radio lompat-lompat → **hotspot hilang**
 dan handshake WPA gagal (`reason=2` AUTH_EXPIRE). Kalau router pindah channel,
 ubah `AP_CHANNEL` di `include/config.h` lalu upload ulang (cek dengan
 `netsh wlan show interfaces`). WiFi rumah (`INDRA`) dicoba dengan
-retry terbatas: 6x tiap 10 detik, lalu jeda 10 menit. Auto-reconnect driver
+retry terbatas: 6x tiap 10 detik, lalu tiap 60 detik. Auto-reconnect driver
 tetap dimatikan supaya STA tidak terus-menerus `connecting` dan mengganggu
 beacon. Kalau router tetap menolak, cuaca tidak diperbarui — kirim dari PC lewat
 serial `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan
@@ -254,6 +254,20 @@ Alternatif: `http://mochi-01.local/` (mDNS, dari HP/PC yang tersambung
 layar **SISTEM** OLED. Pastikan `192.168.1.50` tidak masuk rentang DHCP router
 atau dipakai perangkat lain; kalau bentrok, ubah `WIFI_IP_OCT4` di
 `include/config.h` lalu upload ulang.
+
+**Ganti WiFi rumah tanpa kabel USB** — buka `http://192.168.1.50/wifi`
+(dari hotspot: `http://192.168.4.1/wifi`). Isi nama WiFi + password, tekan
+**Simpan & sambung**. Kredensial disimpan di NVS dan dipakai saat boot
+berikutnya, jadi tidak perlu upload ulang walau pindah router. Tombol **Cari
+WiFi di sekitar** menampilkan daftar SSID beserta kekuatan sinyal.
+
+Catatan:
+
+- IP statis `192.168.1.50` hanya dipakai kalau SSID-nya sama dengan `WIFI_SSID`
+  di `include/config.h`; SSID lain otomatis memakai DHCP.
+- Kalau salah password, board tetap menyalakan hotspot `mochi-dasai` — sambung
+  HP ke hotspot itu lalu perbaiki di `192.168.4.1/wifi`.
+- **Kembali ke setelan config.h** menghapus kredensial NVS.
 
 ### Kontrol sensor sentuh & konfigurasi
 
@@ -506,9 +520,17 @@ Catatan:
 
 ESP32 menanyakan lagu langsung ke **Spotify Web API** (tanpa PC/bridge), jadi
 jalan juga kalau lagu diputar dari HP. Syaratnya ESP32 tersambung WiFi rumah
-yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED: judul, artis,
-status play/pause, dan progress bar. Data di-update tiap ~10 detik; access token
-di-refresh otomatis.
+yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED:
+
+- header `SPOTIFY` + ikon play/pause + sumber data (`wifi` atau `USB`),
+- judul besar; kalau kepanjangan otomatis berjalan (marquee) saat lagu diputar,
+- nama artis dengan pemotongan rapi (`..`),
+- progress bar melengkung, waktu berjalan / total durasi,
+- ekualiser beranimasi saat diputar, tulisan `dijeda` saat pause.
+
+Data di-update tiap ~10 detik; access token di-refresh otomatis. Kalau belum ada
+kredensial, layar menampilkan alamat web yang sedang aktif; kalau tidak ada lagu,
+muncul petunjuk `Buka Spotify lalu play`.
 
 ### Cara menghubungkan (satu perintah)
 
@@ -579,9 +601,9 @@ alternatif lewat kabel:
 2. Buka `http://localhost:8080/` di PC, atau `http://<IP-PC>:8080/` dari HP
    yang tersambung WiFi yang sama (IP dicetak di log bridge, mis.
    `[web] http://192.168.1.5:8080/ (dari HP)`).
-3. Yang bisa dilakukan: lihat lagu Spotify + progress, ganti layar, ganti mood,
-   kasih makan, hapus notif, segarkan cuaca/jam, jeda WiFi, kirim notifikasi,
-   dan restart ESP.
+3. Yang bisa dilakukan: lihat lagu Spotify (cover album, judul, artis, progress
+   bar), ganti layar, ganti mood, kasih makan, hapus notif, segarkan cuaca/jam,
+   jeda WiFi, kirim notifikasi, dan restart ESP.
 
 Halaman ini hanya ada selama bridge jalan; perintahnya diterjemahkan jadi
 perintah serial `V`, `F`, `C`, `M`, `N`, `Q`, `R` di atas. Halaman web asli di

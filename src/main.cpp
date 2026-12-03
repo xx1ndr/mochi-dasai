@@ -507,6 +507,44 @@ static uint8_t wifiBssid[6] = {0};
 static uint8_t staMacAsli[6] = {0};
 // true = berhenti mencoba WiFi rumah (radio khusus hotspot). Perintah Q.
 static bool    staPaused   = false;
+// Kredensial WiFi dari web diterapkan setelah respons HTTP terkirim, supaya
+// browser tidak kehilangan koneksi tepat saat data dikirim.
+static uint32_t wifiApplyAt = 0;
+
+// Kredensial WiFi rumah: bisa diganti dari halaman /wifi tanpa upload ulang.
+// Nilai dari NVS menang; kalau belum pernah disimpan, pakai config.h.
+static char staSsid[33] = WIFI_SSID;
+static char staPass[65] = WIFI_PASS;
+
+static void muatWifiCreds() {
+  String s = prefs.getString("wssid", "");
+  String p = prefs.getString("wpass", "");
+  if (s.length()) {
+    snprintf(staSsid, sizeof(staSsid), "%s", s.c_str());
+    snprintf(staPass, sizeof(staPass), "%s", p.c_str());
+  }
+}
+
+// IP tetap hanya untuk WiFi rumah yang tercantum di config.h. Kalau SSID
+// diganti lewat web, pakai DHCP supaya tidak bentrok dengan jaringan lain.
+static bool pakaiIpTetap() {
+#if WIFI_STATIC_IP
+  return strlen(staSsid) > 0 && strcmp(staSsid, WIFI_SSID) == 0;
+#else
+  return false;
+#endif
+}
+
+static void terapkanIp() {
+#if WIFI_STATIC_IP
+  if (!pakaiIpTetap()) return;
+  WiFi.config(IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_IP_OCT4),
+              IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_GW_OCT4),
+              IPAddress(255, 255, 255, 0),
+              IPAddress(8, 8, 8, WIFI_DNS1_OCT4),
+              IPAddress(1, 1, 1, WIFI_DNS2_OCT4));
+#endif
+}
 
 // Scan sekali untuk mendapat channel + BSSID. Menyambung dengan BSSID yang
 // dipatok menghindari "reason=201 NO_AP_FOUND" yang muncul saat driver
@@ -516,7 +554,7 @@ static void findAp() {
   int n = WiFi.scanNetworks(false, true);
   int best = -1, bestRssi = -127;
   for (int i = 0; i < n; ++i) {
-    if (WiFi.SSID(i) == WIFI_SSID && (int)WiFi.RSSI(i) > bestRssi) {
+    if (WiFi.SSID(i) == staSsid && (int)WiFi.RSSI(i) > bestRssi) {
       best = i;
       bestRssi = (int)WiFi.RSSI(i);
     }
@@ -552,19 +590,16 @@ static void wifiTask() {
   lastTry = now;
   if (tries < 250) tries++;
 
-  Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", WIFI_SSID, tries);
+  Serial.printf("[wifi] menyambung ke \"%s\" (coba %u)...\n", staSsid, tries);
   WiFi.setAutoReconnect(false);
   // Scan sudah dilakukan sekali di setup(); scan ulang di sini hanya membuat
   // radio pindah channel dan mengganggu beacon hotspot.
 
 #if WIFI_STATIC_IP
   // IP tetap di WiFi rumah: http://192.168.1.50/ selalu sama. AP hotspot tetap
-  // 192.168.4.1 (WiFi.config hanya mengatur STA).
-  WiFi.config(IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_IP_OCT4),
-              IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_GW_OCT4),
-              IPAddress(255, 255, 255, 0),
-              IPAddress(8, 8, 8, WIFI_DNS1_OCT4),
-              IPAddress(1, 1, 1, WIFI_DNS2_OCT4));
+  // 192.168.4.1 (WiFi.config hanya mengatur STA). Kalau SSID diganti lewat web,
+  // terapkanIp() memakai DHCP.
+  terapkanIp();
 #endif
 
   // Sambung biasa. Mematok channel+BSSID/hidden pernah membuat driver
@@ -1697,32 +1732,87 @@ static void drawBattery() {
   oled.drawStr(0, 63, b);
 }
 
+// Potong teks supaya muat di satu baris (dipakai untuk nama artis).
+static void drawFit(int x, int y, const char* s, int maxW) {
+  if (!s || !*s) return;
+  if (oled.getUTF8Width(s) <= maxW) { oled.drawStr(x, y, s); return; }
+  char t[96];
+  size_t n = strlen(s);
+  if (n >= sizeof(t)) n = sizeof(t) - 1;
+  memcpy(t, s, n);
+  t[n] = 0;
+  while (n > 0) {
+    t[n] = 0;
+    if (n + 2 < sizeof(t)) { t[n] = '.'; t[n + 1] = '.'; t[n + 2] = 0; }
+    if (oled.getUTF8Width(t) <= maxW) break;
+    --n;
+  }
+  oled.drawStr(x, y, t);
+}
+
 static void drawSpotify() {
-  char b[24];
   // Data dari kabel dianggap basi kalau PC berhenti mengirim >30 detik.
   bool playing = spPlaying && (!spFromUsb || millis() - spUsbAt < 30000);
-  oled.setFont(u8g2_font_6x10_tf);
-  oled.drawStr(0, 10, "SPOTIFY");
+  const char* src = spFromUsb ? "USB" : "wifi";
+
+  // ---- header: SPOTIFY + sumber data + ikon play/pause
   oled.setFont(u8g2_font_5x7_tf);
-  oled.drawStr(128 - oled.getStrWidth(playing ? "play" : "pause"), 10,
-               playing ? "play" : "pause");
+  oled.drawStr(0, 8, "SPOTIFY");
+  int sx = 127 - oled.getUTF8Width(src);
+  oled.drawStr(sx, 8, src);
+  int ix = sx - 11;
+  if (playing) {
+    oled.drawTriangle(ix, 2, ix, 8, ix + 5, 5);
+  } else {
+    oled.drawBox(ix, 2, 2, 6);
+    oled.drawBox(ix + 3, 2, 2, 6);
+  }
 
+  // ---- belum ada kredensial: arahkan ke alamat web yang sedang aktif
   if (!spotifyConfigured() && !spHaveTrack) {
-    oled.drawStr(0, 28, "belum ada kredensial");
-    oled.drawStr(0, 38, "isi lewat web mochi");
-    oled.drawStr(0, 48, "halaman Spotify");
-    return;
-  }
-  if (!spHaveTrack) {
-    oled.drawStr(0, 28, "tidak ada lagu diputar");
-    snprintf(b, sizeof(b), "%s", (spError && *spError) ? spError : "-");
-    oled.drawStr(0, 38, b);
-    oled.drawStr(0, 48, "buka Spotify dulu");
+    oled.setFont(u8g2_font_6x10_tf);
+    const char* a = "Belum tersambung";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 30, a);
+    oled.setFont(u8g2_font_5x7_tf);
+    const char* b = "Atur di halaman web:";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 43, b);
+    char alamat[24];
+    snprintf(alamat, sizeof(alamat), "%s",
+             WiFi.status() == WL_CONNECTED
+               ? WiFi.localIP().toString().c_str()
+               : WiFi.softAPIP().toString().c_str());
+    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 56, alamat);
     return;
   }
 
-  drawTrunc(0, 23, spTitle, 20);
-  drawTrunc(0, 32, spArtist, 20);
+  // ---- tidak ada lagu diputar
+  if (!spHaveTrack) {
+    oled.setFont(u8g2_font_6x10_tf);
+    const char* a = "Tidak ada lagu";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 31, a);
+    oled.setFont(u8g2_font_5x7_tf);
+    const char* b = "Buka Spotify lalu play";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 45, b);
+    if (spError && strcmp(spError, "-") != 0 && strcmp(spError, "gagal") != 0) {
+      char e[24];
+      snprintf(e, sizeof(e), "%s", spError);
+      oled.drawStr((128 - oled.getUTF8Width(e)) / 2, 58, e);
+    }
+    return;
+  }
+
+  // ---- judul besar; kalau panjang, berjalan perlahan (marquee)
+  oled.setFont(u8g2_font_helvB14_tf);
+  int tw = oled.getUTF8Width(spTitle);
+  int tx = 0;
+  if (tw > 128 && playing) {
+    uint32_t phase = (millis() / 45UL) % (uint32_t)(tw + 32 + 55);
+    tx = (phase < 55UL) ? 0 : -(int)(phase - 55UL);
+  }
+  oled.drawStr(tx, 27, spTitle);
+
+  oled.setFont(u8g2_font_6x10_tf);
+  drawFit(0, 40, spArtist, 128);
 
   uint32_t pos = spProgress;
   if (playing && spUpdated) {
@@ -1731,6 +1821,12 @@ static void drawSpotify() {
   }
   if (spDuration && pos > spDuration) pos = spDuration;
 
+  // ---- progress bar melengkung + isian
+  oled.drawRFrame(0, 44, 128, 8, 4);
+  int fill = spDuration ? (int)(126UL * pos / spDuration) : 0;
+  if (fill > 126) fill = 126;
+  if (fill > 0) oled.drawRBox(1, 45, fill < 2 ? 2 : fill, 6, 3);
+
   auto fmt = [](uint32_t ms, char* out, size_t n) {
     uint32_t s = ms / 1000;
     snprintf(out, n, "%02u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
@@ -1738,13 +1834,22 @@ static void drawSpotify() {
   char elapsed[12], total[12];
   fmt(pos, elapsed, sizeof(elapsed));
   fmt(spDuration, total, sizeof(total));
-  oled.drawStr(0, 45, elapsed);
-  oled.drawStr(127 - oled.getStrWidth(total), 45, total);
 
-  oled.drawFrame(0, 50, 118, 7);
-  int filled = spDuration ? (int)(116UL * pos / spDuration) : 0;
-  if (filled > 1) oled.drawBox(1, 51, filled, 5);
-  oled.drawStr(0, 63, playing ? "sedang diputar" : "dijeda");
+  oled.setFont(u8g2_font_5x7_tf);
+  oled.drawStr(0, 62, elapsed);
+  oled.drawStr(127 - oled.getUTF8Width(total), 62, total);
+
+  // ---- ekualiser animasi saat play, "dijeda" saat pause
+  if (playing) {
+    uint32_t t = millis();
+    for (int i = 0; i < 5; ++i) {
+      float v = sinf(t / 220.0f + i * 0.9f);
+      int hgt = 2 + (int)((v + 1.0f) * 2.5f);
+      oled.drawBox(58 + i * 5, 62 - hgt, 3, hgt);
+    }
+  } else {
+    oled.drawStr((128 - oled.getUTF8Width("dijeda")) / 2, 62, "dijeda");
+  }
 }
 
 static void drawSys() {
@@ -2152,7 +2257,7 @@ static void handleSerialLine(const char* line) {
                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                   esp_err_to_name(e));
     delay(200);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.begin(staSsid, staPass);
     return;
   }
 
@@ -2332,6 +2437,9 @@ a{color:#3ddc97}
   &middot; mDNS: <a href="http://mochi-01.local/">mochi-01.local</a><br>
   Tanpa WiFi rumah, sambung HP ke hotspot <b>mochi-dasai</b> lalu buka
   <a href="http://192.168.4.1/">192.168.4.1</a>.
+</p>
+<p style="font-size:12px;margin:0 0 6px">
+  WiFi rumah bisa diganti tanpa kabel USB: <a href="/wifi">atur WiFi</a>.
 </p>
 <h3>layar <span id=now>-</span></h3>
 <button id=next>Layar berikutnya</button>
@@ -3425,6 +3533,130 @@ static void setupWeb() {
     web.send(200, "application/json", "{\"ok\":true}");
   });
 
+  // Atur WiFi rumah dari HP/PC lewat browser, tanpa kabel USB.
+  //   /wifi                        halaman form
+  //   /wifi?save=1&ssid=..&pass=..  simpan ke NVS lalu sambung
+  //   /wifi?reset=1                hapus, kembali ke config.h
+  //   /wifi?scan=1                 daftar WiFi terdekat (JSON)
+  web.on("/wifi", HTTP_GET, []() {
+    if (web.hasArg("save")) {
+      String s = web.arg("ssid"), p = web.arg("pass");
+      s.trim();
+      if (!s.length() || s.length() > 32) {
+        web.send(400, "application/json",
+                 "{\"ok\":false,\"pesan\":\"nama WiFi harus 1-32 karakter\"}");
+        return;
+      }
+      if (p.length() > 63) p = p.substring(0, 63);
+      snprintf(staSsid, sizeof(staSsid), "%s", s.c_str());
+      snprintf(staPass, sizeof(staPass), "%s", p.c_str());
+      prefs.putString("wssid", staSsid);
+      prefs.putString("wpass", staPass);
+      staPaused = false;
+      Serial.printf("[wifi] kredensial baru disimpan: \"%s\"\n", staSsid);
+      wifiApplyAt = millis() + 900;       // beri waktu respons HTTP keluar
+      web.send(200, "application/json",
+               "{\"ok\":true,\"pesan\":\"tersimpan, menyambung 1 detik lagi\"}");
+      return;
+    }
+    if (web.hasArg("reset")) {
+      prefs.remove("wssid");
+      prefs.remove("wpass");
+      snprintf(staSsid, sizeof(staSsid), "%s", WIFI_SSID);
+      snprintf(staPass, sizeof(staPass), "%s", WIFI_PASS);
+      Serial.println("[wifi] setelan WiFi kembali ke config.h");
+      wifiApplyAt = millis() + 900;
+      web.send(200, "application/json",
+               "{\"ok\":true,\"pesan\":\"kembali ke setelan config.h\"}");
+      return;
+    }
+    if (web.hasArg("scan")) {
+      int n = WiFi.scanNetworks();
+      JsonDocument doc;
+      JsonArray arr = doc.to<JsonArray>();
+      for (int i = 0; i < n && i < 15; ++i) {
+        JsonObject o = arr.add<JsonObject>();
+        o["ssid"]   = WiFi.SSID(i);
+        o["rssi"]   = WiFi.RSSI(i);
+        o["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+      }
+      WiFi.scanDelete();
+      String out;
+      serializeJson(doc, out);
+      web.send(200, "application/json", out);
+      return;
+    }
+
+    auto esc = [](const String& s) {
+      String o;
+      o.reserve(s.length() + 8);
+      for (size_t i = 0; i < s.length(); ++i) {
+        char c = s[i];
+        if (c == '"')       o += "&quot;";
+        else if (c == '<')  o += "&lt;";
+        else if (c == '&')  o += "&amp;";
+        else                o += c;
+      }
+      return o;
+    };
+
+    bool connected = WiFi.status() == WL_CONNECTED;
+    String h;
+    h.reserve(3000);
+    h += "<!doctype html><meta name=viewport content=\"width=device-width,initial-scale=1\">"
+         "<title>mochi - WiFi</title><style>"
+         "body{font-family:system-ui,sans-serif;background:#121212;color:#eee;"
+         "margin:0;padding:20px;max-width:420px}"
+         "h3{margin:0 0 8px} h3 span{color:#3ddc97;font-weight:400;font-size:14px}"
+         "p{font-size:13px;color:#aaa;line-height:1.5}"
+         "input,button{font:inherit;width:100%;box-sizing:border-box;margin:6px 0;"
+         "padding:10px;border-radius:10px;border:1px solid #333;background:#1c1c1c;color:#eee}"
+         "button{background:#3ddc97;color:#0b0b0b;border:0;font-weight:700}"
+         "button.alt{background:#1c1c1c;color:#eee;border:1px solid #3a3a3a;font-weight:600}"
+         "a{color:#3ddc97} b{color:#3ddc97}"
+         "</style>"
+         "<h3>WiFi rumah <span>tanpa kabel</span></h3>"
+         "<p>Status: <b>";
+    h += connected ? "tersambung ke " : "belum tersambung";
+    if (connected) h += esc(String(staSsid));
+    h += "</b><br>Halaman ini jalan di ESP32. Sambung HP ke hotspot "
+         "<b>mochi-dasai</b> lalu buka <b>192.168.4.1/wifi</b> kalau WiFi "
+         "rumah belum tersambung.</p>"
+         "<form id=f method=get action=/wifi>"
+         "<input type=hidden name=save value=1>"
+         "<input name=ssid list=daftar placeholder=\"nama WiFi\" maxlength=32 value=\"";
+    h += esc(String(staSsid));
+    h += "\" required>"
+         "<input name=pass type=password placeholder=\"password (kosongkan jika tanpa password)\" maxlength=63>"
+         "<datalist id=daftar></datalist><button>Simpan &amp; sambung</button></form>"
+         "<button class=alt id=cari>Cari WiFi di sekitar</button>"
+         "<button class=alt id=reset>Kembali ke setelan config.h</button>"
+         "<p id=pesan></p><p><a href=\"/\">kembali ke kontrol</a></p>"
+         "<script>"
+         "const $ = id => document.getElementById(id);"
+         "$('f').onsubmit = e => { e.preventDefault();"
+         "  fetch('/wifi?' + new URLSearchParams(new FormData(e.target))).then(r=>r.json())"
+         "  .then(j=>{ $('pesan').textContent = j.pesan || (j.ok?'tersimpan':'gagal'); });"
+         "};"
+         "$('cari').onclick = () => { $('pesan').textContent='Mencari...';"
+         "  fetch('/wifi?scan=1').then(r=>r.json()).then(a=>{"
+         "    const d=$('daftar'); d.innerHTML='';"
+         "    a.sort((x,y)=>y.rssi-x.rssi).forEach(o=>{"
+         "      const el=document.createElement('option'); el.value=o.ssid;"
+         "      el.textContent=o.ssid+' ('+o.rssi+' dBm'+(o.secure?', terkunci':'')+')';"
+         "      d.appendChild(el);"
+         "    });"
+         "    $('pesan').textContent = a.length + ' WiFi ditemukan';"
+         "  });"
+         "};"
+         "$('reset').onclick = () => {"
+         "  fetch('/wifi?reset=1').then(r=>r.json())"
+         "  .then(j=>{ $('pesan').textContent=j.pesan||'selesai'; setTimeout(()=>location.reload(),2500); });"
+         "};"
+         "</script>";
+    web.send(200, "text/html; charset=utf-8", h);
+  });
+
   web.on("/api/status", HTTP_GET, []() {
     JsonDocument doc;
     doc["uptime_s"] = millis() / 1000;
@@ -3527,6 +3759,7 @@ void setup() {
 
   // mood & waktu makan diambil dari NVS supaya tetap ingat setelah reboot
   nvsBegin();
+  muatWifiCreds();
   uint32_t storedMood = nvsGet("mood", 0);
   if (storedMood >= (uint32_t)Mood::Count) storedMood = 0;
   mood = (Mood)storedMood;
@@ -3613,20 +3846,17 @@ void setup() {
   esp_read_mac(staMacAsli, ESP_MAC_WIFI_STA);   // MAC pabrik, untuk perintah Y0
 
   bool staLink = false;
-  if (!AP_ONLY && strlen(WIFI_SSID) > 0) {
+  if (!AP_ONLY && strlen(staSsid) > 0) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);
     WiFi.onEvent(onWifiEvent);
     findAp();
 #if WIFI_STATIC_IP
     // IP tetap di WiFi rumah: http://192.168.1.50/ selalu sama.
-    WiFi.config(IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_IP_OCT4),
-                IPAddress(WIFI_IP_OCT1, WIFI_IP_OCT2, WIFI_IP_OCT3, WIFI_GW_OCT4),
-                IPAddress(255, 255, 255, 0),
-                IPAddress(8, 8, 8, WIFI_DNS1_OCT4),
-                IPAddress(1, 1, 1, WIFI_DNS2_OCT4));
+    // Kalau SSID diganti lewat web, terapkanIp() memakai DHCP.
+    terapkanIp();
 #endif
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.begin(staSsid, staPass);
     for (int i = 0; i < 80; ++i) {        // tunggu maksimal ~8 detik
       if (WiFi.status() == WL_CONNECTED) { staLink = true; break; }
       delay(100);
@@ -3703,6 +3933,19 @@ void loop() {
   updateHardwareBattery();
   updateButton();
   updateSerialInput();
+
+  // Terapkan kredensial WiFi yang baru disimpan dari halaman /wifi.
+  if (wifiApplyAt && (int32_t)(millis() - wifiApplyAt) >= 0) {
+    wifiApplyAt = 0;
+    WiFi.disconnect(false);
+    delay(150);
+    if (strlen(staSsid)) {
+      terapkanIp();
+      WiFi.begin(staSsid, staPass);
+      Serial.println("[wifi] kredensial dari web diterapkan");
+    }
+  }
+
   wifiTask();
   mqttTask();
   if (!netTaskStarted) {                // fallback kalau task gagal dibuat

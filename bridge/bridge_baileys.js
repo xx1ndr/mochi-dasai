@@ -330,11 +330,14 @@ async function pollSpotify() {
       a: (item.artists && item.artists[0] && item.artists[0].name) || '',
       pr: j.progress_ms || 0,
       du: item.duration_ms || 0,
+      img: (item.album && item.album.images && item.album.images[0])
+             ? item.album.images[0].url : '',
     };
     spIdleLogged = false;
     status.spotify = {
       title: lagu.t, artist: lagu.a, playing: lagu.p,
       progress: lagu.pr, duration: lagu.du, at: Date.now(), error: '',
+      img: lagu.img,
     };
     if (kirimSpotify(lagu)) {
       console.log(`[spotify] ${lagu.t} - ${lagu.a} (${lagu.p ? 'play' : 'pause'})`);

@@ -51,6 +51,7 @@ function buatSnapshot(status) {
       progress: Math.max(0, pr | 0),
       duration: sp.duration | 0,
       error: sp.error || '',
+      img: /^https:\/\//.test(sp.img || '') ? sp.img : '',
     },
   };
 }
@@ -81,6 +82,12 @@ h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#8b93a1;
 .bar{height:6px;background:#262b36;border-radius:4px;overflow:hidden;margin:12px 0 6px}
 .bar i{display:block;height:100%;width:0;background:#1db954;border-radius:4px;
   transition:width .3s linear}
+.sp{display:flex;gap:14px;align-items:center}
+.cover{width:76px;height:76px;border-radius:14px;flex:0 0 auto;
+  background:linear-gradient(135deg,#1db954,#0b4f26);background-size:cover;
+  background-position:center;display:flex;align-items:center;justify-content:center;
+  font-size:30px;color:#d6ffe6}
+.meta{min-width:0;flex:1}
 .waktu{display:flex;justify-content:space-between;font-size:11px;color:#8b93a1}
 .play{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#9aa3b2}
 .play b{color:#1db954}
@@ -110,9 +117,14 @@ input{min-width:0}
   <h1><span id=dot class=dot></span> mochi dasai <small>web lewat kabel USB</small></h1>
 
   <div class=card>
-    <div class=play>Spotify <b id=spstatus>-</b></div>
-    <div class=lagu id=judul>menunggu data...</div>
-    <div class=artis id=artis>-</div>
+    <div class=sp>
+      <div class=cover id=cover>&#9835;</div>
+      <div class=meta>
+        <div class=play>Spotify <b id=spstatus>-</b></div>
+        <div class=lagu id=judul>menunggu data...</div>
+        <div class=artis id=artis>-</div>
+      </div>
+    </div>
     <div class=bar><i id=bar></i></div>
     <div class=waktu><span id=pos>0:00</span><span id=total>0:00</span></div>
   </div>
@@ -198,6 +210,14 @@ function durasi(ms) {
 function gambar(s) {
   $('dot').className = 'dot' + (s.usb ? ' ok' : '');
   const sp = s.spotify;
+  const cover = $('cover');
+  if (sp.img) {
+    cover.style.backgroundImage = 'url("' + sp.img + '")';
+    cover.textContent = '';
+  } else {
+    cover.style.backgroundImage = '';
+    cover.textContent = '\u266B';
+  }
   $('spstatus').textContent = sp.title
     ? (sp.playing ? 'sedang diputar' : 'dijeda')
     : (sp.error || 'tidak ada lagu');
