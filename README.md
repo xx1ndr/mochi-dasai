@@ -323,7 +323,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
 | `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
-| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `wifi_status`, `wifi_reason`, `sta_paused`), dll |
+| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `reset_prev`, `wifi_status`, `wifi_reason`, `wifi_ch`, `wifi_scan_ch`, `sta_paused`), dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |

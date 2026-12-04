@@ -290,6 +290,7 @@ static void nvsSet(const char* key, uint32_t val) { prefs.putUInt(key, val); }
 // angkanya tidak berubah (berarti memang tidak dapat daya).
 static uint32_t bootCount = 0;
 static uint8_t  lastWifiReason = 0;      // reason dari event STA_DISCONNECTED
+static uint8_t  lastResetCode  = 255;    // reset sebelumnya (diagnosa baterai)
 
 static const char* resetReasonName(esp_reset_reason_t r) {
   switch (r) {
@@ -4417,8 +4418,12 @@ static void setupWeb() {
     doc["uptime_s"] = millis() / 1000;
     doc["boot_count"] = bootCount;
     doc["reset"]    = resetReasonName(esp_reset_reason());
+    doc["reset_prev"] = lastResetCode < 16
+                          ? resetReasonName((esp_reset_reason_t)lastResetCode) : "-";
     doc["wifi_status"] = (int)WiFi.status();
     doc["wifi_reason"] = lastWifiReason;
+    doc["wifi_ch"]     = WiFi.channel();
+    doc["wifi_scan_ch"]= wifiChannel;
     doc["sta_paused"]  = staPaused;
     doc["ap"]       = WiFi.softAPIP().toString();
     doc["ip"]       = WiFi.localIP().toString();
@@ -4525,11 +4530,15 @@ void setup() {
 
   // mood & waktu makan diambil dari NVS supaya tetap ingat setelah reboot
   nvsBegin();
+  lastResetCode = (uint8_t)nvsGet("lastrst", 255);
+  nvsSet("lastrst", (uint32_t)esp_reset_reason());
   bootCount = nvsGet("bootcnt", 0) + 1;
   nvsSet("bootcnt", bootCount);
-  Serial.printf("[boot] #%lu reset=%s heap=%u\n",
+  Serial.printf("[boot] #%lu reset=%s prev=%s heap=%u\n",
                 (unsigned long)bootCount,
                 resetReasonName(esp_reset_reason()),
+                lastResetCode < 16 ? resetReasonName((esp_reset_reason_t)lastResetCode)
+                                   : "-",
                 (unsigned)ESP.getFreeHeap());
   muatWifiCreds();
   uint32_t storedMood = nvsGet("mood", 0);
@@ -4638,6 +4647,10 @@ void setup() {
   }
 
   // ---- hotspot sendiri (selalu nyala, HP bisa langsung connect)
+  // Kalau STA sudah tersambung, hotspot ikut channel router. Kalau belum,
+  // biarkan AP_CHANNEL dari config: memaksa AP ke channel router saat STA
+  // masih gagal justru membuat handshake AP+STA saling mengganggu di board ini
+  // (reason=2/4 berulang), jadi AP dipakai sebagai jalur cadangan.
   uint8_t staCh = (uint8_t)WiFi.channel();   // baca sebelum ganti mode
   WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
   if (staLink && staCh) apCh = staCh;        // ikut channel router supaya beacon keluar
@@ -4692,8 +4705,10 @@ void setup() {
   setupWeb();
 
   // Task terpisah supaya TLS Telegram/Spotify tidak memblokir webserver/OLED.
+  // Prioritas lebih rendah dari loopTask Arduino (1) di ESP32-C3 single-core,
+  // supaya web.handleClient() di loop() tetap responsif saat TLS sibuk.
   netTaskStarted = (xTaskCreate(networkPollingTask, "net-poll", 16384,
-                                nullptr, 1, nullptr) == pdPASS);
+                                nullptr, 0, nullptr) == pdPASS);
   Serial.printf("[net] polling task=%s\n", netTaskStarted ? "aktif" : "gagal");
 }
 
