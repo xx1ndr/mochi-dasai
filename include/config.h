@@ -29,9 +29,11 @@
 #define AP_SSID "mochi-dasai"
 #define AP_PASS "mochi1234"
 
-// Daya pancar hotspot. 19 dBm pernah bikin drop USB; 13 dBm juga membuat
-// beacon tidak keluar di board ini. 8,5 dBm yang stabil.
-#define AP_TX_POWER WIFI_POWER_8_5dBm
+// Daya pancar radio (AP + STA). 19 dBm / 13 dBm / 8,5 dBm membuat catu daya
+// board ini drop: ping 33-70% loss, auth STA gagal (reason=2/4), web mati.
+// 4 dBm (nilai 16, satuan 0,25 dBm) terbukti stabil: ping 0% loss, web <1 detik.
+// Kalau jangkauan kurang, naikkan bertahap (mis. 20 = 5 dBm) sambil cek ping.
+#define AP_TX_POWER 16
 
 // Channel hotspot. ESP32-C3 hanya punya satu radio untuk AP + STA; kalau
 // channel hotspot beda dengan router, radio lompat-lompat -> beacon hotspot

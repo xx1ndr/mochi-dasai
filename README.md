@@ -240,18 +240,28 @@ terakhir diam-diam mengubah TZ jadi UTC sehingga jam tampil 7 jam lebih awal
 ### Kenapa cuaca butuh WiFi/internet
 
 Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet.
-Hotspot `mochi-dasai` aktif dengan daya 8,5 dBm (13 dBm membuat beacon tidak
-keluar di board ini). Channel hotspot **disamakan dengan router** (`AP_CHANNEL`,
-default 6). Ini penting: ESP32-C3 hanya punya satu radio untuk AP + STA, jadi
-kalau channel-nya beda dengan router, radio lompat-lompat → **hotspot hilang**
-dan handshake WPA gagal (`reason=2` AUTH_EXPIRE). Kalau router pindah channel,
-ubah `AP_CHANNEL` di `include/config.h` lalu upload ulang (cek dengan
-`netsh wlan show interfaces`). WiFi rumah (`INDRA`) dicoba dengan
-retry terbatas: 6x tiap 10 detik, lalu tiap 60 detik. Auto-reconnect driver
-tetap dimatikan supaya STA tidak terus-menerus `connecting` dan mengganggu
-beacon. Kalau router tetap menolak, cuaca tidak diperbarui — kirim dari PC lewat
-serial `W<temp>|<rh>|...` (lihat **Kontrol lewat kabel USB**). Jam tetap jalan
-dari HP lewat hotspot; WA juga jalan karena bridge memakai COM8, bukan WiFi.
+
+**Penting soal daya pancar (`AP_TX_POWER`)** — di board Super Mini ini catu
+dayanya lemah. Pada 8,5 dBm ke atas, lonjakan arus WiFi saat handshake membuat
+tegangan drop: ping jadi 33-70% loss, auth STA gagal (`reason=2` AUTH_EXPIRE /
+`reason=4` ASSOC_EXPIRE), dan web `192.168.1.50` tidak bisa dibuka. Nilai
+**4 dBm** (`AP_TX_POWER 16`, satuan 0,25 dBm) terbukti stabil: ping 0% loss,
+web < 1 detik. Ini penyebab utama "WiFi kadang nyambung, kadang tidak".
+Kalau jangkauan kurang, naikkan bertahap (mis. `20` = 5 dBm) sambil cek
+`ping` dan `/api/status`. Kalau tetap loss, turunkan lagi.
+
+**Channel hotspot** — ESP32-C3 hanya punya satu radio untuk AP + STA. Setelah
+STA tersambung, hotspot otomatis ikut channel router. `AP_CHANNEL` di
+`include/config.h` hanya dipakai sebagai channel cadangan saat STA belum
+tersambung. Kalau router pindah channel, tidak perlu upload ulang; cukup
+pastikan STA bisa connect (lihat TX power di atas).
+
+WiFi rumah (`INDRA`) dicoba dengan retry terbatas: 6x tiap 10 detik, lalu tiap
+60 detik. Auto-reconnect driver dimatikan supaya STA tidak terus-menerus
+`connecting` dan mengganggu beacon. Kalau router tetap menolak, cuaca tidak
+diperbarui — kirim dari PC lewat serial `W<temp>|<rh>|...` (lihat **Kontrol
+lewat kabel USB**). Jam tetap jalan dari HP lewat hotspot; WA juga jalan karena
+bridge memakai COM8, bukan WiFi.
 
 **Akses web lewat WiFi rumah (`INDRA`)** — ESP32 memakai IP statis
 `192.168.1.50`, jadi halaman web selalu di `http://192.168.1.50/`.

@@ -635,9 +635,12 @@ static void wifiTask() {
   terapkanIp();
 #endif
 
-  // Sambung biasa. Mematok channel+BSSID/hidden pernah membuat driver
-  // menggantung di "connecting" tanpa event apa pun.
-  WiFi.begin(staSsid, staPass);   // pakai kredensial NVS, bukan config lama
+  // Coba dengan channel+BSSID dari scan (lebih cepat/akurat), fallback ke biasa.
+  if (wifiHaveAp && wifiChannel > 0) {
+    WiFi.begin(staSsid, staPass, wifiChannel, wifiBssid);
+  } else {
+    WiFi.begin(staSsid, staPass);
+  }
 
   if (tries == 6)
     Serial.println("[wifi] 6x gagal -> tetap dicoba tiap 60 detik, hotspot tetap jalan");
@@ -3076,6 +3079,30 @@ static void handleSerialLine(const char* line) {
   }
 
   if (kind == 'W' || kind == 'w') {
+    // Diagnosa WiFi aman (tanpa password): W? status, WC hapus kredensial NVS.
+    if (p[0] == '?') {
+      bool hasNvs = prefs.isKey("wssid");
+      Serial.printf("[wifi] ssid=\"%s\" pass_len=%u src=%s sta=%d reason=%u ch=%u scanch=%u ip=%s rssi=%d\n",
+                    staSsid, (unsigned)strlen(staPass),
+                    hasNvs ? "nvs" : "config",
+                    (int)WiFi.status(), (unsigned)lastWifiReason,
+                    (unsigned)WiFi.channel(), (unsigned)wifiChannel,
+                    WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      return;
+    }
+    if (p[0] == 'C' || p[0] == 'c') {
+      prefs.remove("wssid");
+      prefs.remove("wpass");
+      snprintf(staSsid, sizeof(staSsid), "%s", WIFI_SSID);
+      snprintf(staPass, sizeof(staPass), "%s", WIFI_PASS);
+      staPaused = false;
+      WiFi.disconnect(false);
+      delay(150);
+      terapkanIp();
+      WiFi.begin(staSsid, staPass);
+      Serial.println("[wifi] kredensial NVS dihapus, kembali ke config.h dan reconnect");
+      return;
+    }
     char fld[5][32] = {{0}};
     uint8_t n = 0;
     const char* q = p;
@@ -4637,7 +4664,10 @@ void setup() {
     // Kalau SSID diganti lewat web, terapkanIp() memakai DHCP.
     terapkanIp();
 #endif
-    WiFi.begin(staSsid, staPass);
+    if (wifiHaveAp && wifiChannel > 0)
+      WiFi.begin(staSsid, staPass, wifiChannel, wifiBssid);
+    else
+      WiFi.begin(staSsid, staPass);
     for (int i = 0; i < 80; ++i) {        // tunggu maksimal ~8 detik
       if (WiFi.status() == WL_CONNECTED) { staLink = true; break; }
       delay(100);
@@ -4647,10 +4677,9 @@ void setup() {
   }
 
   // ---- hotspot sendiri (selalu nyala, HP bisa langsung connect)
-  // Kalau STA sudah tersambung, hotspot ikut channel router. Kalau belum,
-  // biarkan AP_CHANNEL dari config: memaksa AP ke channel router saat STA
-  // masih gagal justru membuat handshake AP+STA saling mengganggu di board ini
-  // (reason=2/4 berulang), jadi AP dipakai sebagai jalur cadangan.
+  // Kalau STA tersambung, hotspot ikut channel router (satu radio). Kalau
+  // belum, pakai AP_CHANNEL: memaksa AP ke channel router dari awal terbukti
+  // membuat auth STA gagal (reason=2/4), jadi AP dipakai sebagai jalur cadangan.
   uint8_t staCh = (uint8_t)WiFi.channel();   // baca sebelum ganti mode
   WiFi.mode(AP_ONLY ? WIFI_AP : WIFI_AP_STA);
   if (staLink && staCh) apCh = staCh;        // ikut channel router supaya beacon keluar
