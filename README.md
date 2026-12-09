@@ -331,22 +331,25 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/clear` | hapus semua notifikasi di inbox |
 | `/notify?from=..&text=..` | kirim notifikasi |
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
-| `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim) |
+| `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim, cadangan Open-Meteo tanpa TLS) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
 | `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `reset_prev`, `wifi_status`, `wifi_reason`, `wifi_ch`, `wifi_scan_ch`, `sta_paused`), dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |
-| `/maps` (atau `/map`) | peta lokasi HP: Google Maps + marker lokasi HP/web/IP, auto-refresh 3 detik |
+| `/maps` (atau `/map`) | peta lokasi + cari tujuan: OpenStreetMap (selalu tampil, tanpa API key) + tombol **Navigasi di Google Maps** yang membuka aplikasi Google Maps di HP, auto-refresh 3 detik |
 | `/mochi.gif` | animasi idle `happy.gif` (versi kecil 128x81) |
 | `/mood?set=marah` | ubah mood (`senang`, `sedih`, `marah`, `ngantuk`, `lapar`); `idle` kembali ke animasi `happy.gif` tanpa badge |
 | `/feed` | kasih makan (langsung tampil animasi "Nyam") |
-| `/battery?level=85&charging=1` | set baterai iPhone (0–100, `charging` 0/1) |
+| `/battery?level=85&charging=1` | set baterai HP (0–100, `charging` 0/1) |
 | `/telegram?token=...` | simpan token bot Telegram di NVS (`?clear=1` = hapus) |
 
 Cukup buka `http://192.168.4.1/` di Safari/Chrome HP, tombolnya sudah ada di sana
 (termasuk tombol mood dan Kasih makan). Notifikasi baru tetap langsung muncul di
-layar Pesan + badge `MSG n`.
+layar Pesan + badge `MSG n`, dan halaman web menampilkan notifikasi terakhir
+(`[WA] Budi: ...`) beserta jumlah yang belum dibaca. Selama masih ada pesan
+belum dibaca, layar **PESAN** tidak ikut berganti otomatis; tap sebentar untuk
+menandai sudah dibaca (auto-rotate lanjut lagi), tahan untuk menghapus semua.
 
 Tes cepat dari terminal:
 
@@ -371,6 +374,64 @@ http://192.168.4.1/battery?level=85&charging=1
 Data terakhir disimpan di NVS, jadi tetap tampil setelah reboot (ditandai
 **tersimpan** sampai ada kiriman baru). Bisa juga dikirim lewat kabel:
 `B85|1\n`.
+
+### Aplikasi Android (APK)
+
+APK **Mochi Dasai** membungkus web mochi jadi aplikasi, jadi tidak perlu buka
+browser dan mengetik alamat tiap kali.
+
+| | |
+|---|---|
+| File | `android-app/MochiDasai.apk` |
+| Package | `com.xx1ndr.mochi` |
+| Ukuran | ± 25 KB |
+| Android | 6.0+ (minSdk 23), target 34 |
+
+Fitur:
+
+- **Alamat** — simpan alamat mochi (tersimpan di HP). Contoh:
+  `192.168.1.50` (WiFi rumah), `192.168.4.1` (hotspot `mochi-dasai`),
+  atau `mochi-01.local`.
+- **Otomatis cari alamat** — saat pertama buka, APK mencoba
+  `192.168.1.50` → `mochi-01.local` → `192.168.4.1` sampai satu berhasil.
+- **Peta** — langsung membuka `/maps` (peta + tombol Google Maps).
+- **Lokasi** — mengirim GPS HP ke `/location?lat=...&lon=...&src=hp`.
+  Ini pengganti `navigator.geolocation` yang diblokir browser di `http://`
+  (lihat catatan HTTPS di atas), jadi cuaca & navigasi tetap ikut posisi HP.
+- **Muat** — memuat ulang halaman.
+- Link ke Google Maps/OpenStreetMap dibuka di aplikasi browser/maps, bukan
+  di dalam WebView. Tombol *Back* HP kembali ke halaman sebelumnya.
+
+Cara pasang:
+
+- **Lewat kabel (paling cepat)** — colok HP dengan USB debugging aktif, lalu:
+
+  ```powershell
+  & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r android-app\MochiDasai.apk
+  ```
+
+- **Tanpa kabel** — kirim `MochiDasai.apk` ke HP (WhatsApp/Drive/kabel data),
+  buka file, izinkan **Instal dari sumber tidak dikenal** untuk aplikasi
+  pengirim, lalu **Install**.
+
+Build ulang APK (tanpa Android Studio/Gradle):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android-app\build_apk.ps1
+```
+
+Script memakai `aapt2`, `javac`, `d8`, `zipalign`, dan `apksigner` dari Android
+SDK, serta otomatis membuat `%USERPROFILE%\.android\debug.keystore` bila belum
+ada. Detail ada di [`docs/ANDROID_APP.md`](docs/ANDROID_APP.md).
+
+Catatan:
+
+- HP dan mochi harus di jaringan yang sama. Kalau baru menyalakan mochi,
+  tunggu 15–20 detik sampai WiFi-nya siap.
+- Kalau pindah antara WiFi rumah dan hotspot, ganti alamat lewat tombol
+  **Alamat** (APK tidak selalu bisa menebak).
+- APK ini hanya jendela ke web mochi; semua fitur (notif, Spotify, lirik,
+  jadwal, peta) tetap diproses di ESP32.
 
 ---
 
@@ -747,18 +808,24 @@ Cukup masukkan tujuan, ESP32 yang menentukan belokannya:
    koordinat tujuan otomatis terisi. Boleh juga isi `latitude`/`longitude`
    langsung.
 4. Klik **Mulai navigasi**. OLED langsung menampilkan panah belokan pertama.
+   Di Android, tautan **Buka rute di Google Maps (aplikasi HP)** membuka
+   aplikasi Google Maps dengan rute ke tujuan yang sama (butuh internet di HP).
 
 Selanjutnya **otomatis**: saat kamu bergerak, jarak ke belokan dihitung mundur
 dari posisi terbaik yang tersedia, dan panah berganti ke belokan berikutnya.
 Sesampainya di tujuan muncul **TIBA DI TUJUAN**. Tombol **Hentikan navigasi**
 mengakhiri rute.
 
-Rute diambil dari **OSRM** (`router.project-osrm.org`) dan geocoding dari
-**Nominatim** — keduanya gratis tanpa API key. Kalau server rute tidak bisa
-diajak bicara (WiFi belum join `WiFi rumah`, internet mati, atau OSRM sibuk), firmware
-otomatis memakai **panah kompas langsung ke tujuan** (8 arah + jarak + derajat),
-jadi navigasi tetap bisa dipakai. Tombol **Panah kompas (tanpa rute)**
-memaksa mode ini. Akurasi geocoding IP setingkat kota.
+Rute diambil dari **OSRM** lewat **HTTP biasa** (`routing.openstreetmap.de`,
+cadangan `router.project-osrm.org`). Di jaringan ini TLS/HTTPS ke host OSRM
+sering gagal, jadi HTTP dicoba lebih dulu dan HTTPS hanya cadangan. Geocoding
+memakai **Nominatim** (HTTPS, akurat untuk nama tempat) dengan cadangan
+**Open-Meteo geocoding** lewat HTTP biasa, jadi pencarian tetap jalan walau TLS
+Nominatim sedang gagal. Kalau server rute tetap tidak bisa diajak bicara (WiFi
+belum join `WiFi rumah`, internet mati, atau OSRM sibuk), firmware otomatis
+memakai **panah kompas langsung ke tujuan** (8 arah + jarak + derajat), jadi
+navigasi tetap bisa dipakai. Tombol **Panah kompas (tanpa rute)** memaksa mode
+ini. Akurasi geocoding IP setingkat kota.
 
 Kalau pencarian gagal, pesan di halaman web sekarang menyebut alasan aslinya
 (`WiFi mati`, `Server sibuk`, atau `Tempat tidak ditemukan`). Query pendek

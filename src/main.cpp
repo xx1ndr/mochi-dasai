@@ -321,13 +321,13 @@ static void setPhoneBattery(int level, bool charging) {
   phoneBattAt   = millis();
   nvsSet("batt", (uint32_t)level);
   nvsSet("battchg", charging ? 1u : 0u);
-  Serial.printf("[baterai] iPhone %d%% %s\n", level, charging ? "(mengisi)" : "");
+  Serial.printf("[baterai] HP %d%% %s\n", level, charging ? "(mengisi)" : "");
 }
 
 /* Baterai yang ditampilkan: hardware ESP32 lebih prioritas kalau ada. */
 static int  battLevel()    { return hwBatt >= 0 ? hwBatt : phoneBatt; }
 static bool battCharging() { return hwBatt >= 0 ? hwCharging : (phoneBatt >= 0 && phoneCharging); }
-static const char* battSource() { return hwBatt >= 0 ? "ESP32" : "iPhone"; }
+static const char* battSource() { return hwBatt >= 0 ? "ESP32" : "HP"; }
 
 /* Baca baterai Li-ion lewat pembagi tegangan + pin CHRG TP4056. */
 static void updateHardwareBattery() {
@@ -3256,18 +3256,19 @@ a{color:#3ddc97}
 <button class=alt onclick="fetch('/mood?set=ngantuk').then(upd)">Ngantuk</button>
 <button class=alt onclick="fetch('/mood?set=lapar').then(upd)">Lapar</button>
 <button id=feed>Kasih makan</button>
-<h3>kirim notifikasi</h3>
+<h3>kirim notifikasi <span id=notifNow>-</span></h3>
 <form onsubmit="event.preventDefault();
   fetch('/notify?from='+encodeURIComponent(f.value)+'&text='+encodeURIComponent(t.value))
-  .then(r=>r.json()).then(()=>{t.value='';upd()})">
+  .then(r=>r.json()).then(d=>{if(d.ok){t.value='';upd()}})">
   <input id=f value="Tes">
   <input id=t value="Halo dari browser">
   <button>Kirim</button>
 </form>
-<h3>baterai iPhone <span id=battNow>-</span></h3>
+<p id=lastNotif style="font-size:13px;color:#3ddc97;margin:4px 0 8px">-</p>
+<h3>baterai HP <span id=battNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
-  Otomatis dari iPhone lewat Shortcuts (cara pasang di README). Bisa juga isi
-  manual di sini untuk mencoba.
+  Otomatis dari HP (Android/iOS) lewat aplikasi/Shortcuts (cara pasang di
+  README). Bisa juga isi manual di sini untuk mencoba.
 </p>
 <form onsubmit="event.preventDefault();
   fetch('/battery?level='+encodeURIComponent(bl.value)+'&charging='+encodeURIComponent(bc.value))
@@ -3342,7 +3343,7 @@ a{color:#3ddc97}
 </p>
 <form onsubmit="event.preventDefault();
   fetch('/find?q='+encodeURIComponent(q.value)).then(r=>r.json()).then(d=>{
-    if(d.ok){ la2.value=d.lat; lo2.value=d.lon; $('routeErr').textContent='Ditemukan: '+d.name }
+    if(d.ok){ la2.value=d.lat; lo2.value=d.lon; gmapsUpd(); $('routeErr').textContent='Ditemukan: '+d.name }
     else $('routeErr').textContent=d.msg || 'Tempat tidak ditemukan';
   })">
   <input id=q placeholder="cari tempat, misal: Monas Jakarta">
@@ -3351,10 +3352,13 @@ a{color:#3ddc97}
 <form onsubmit="event.preventDefault();
   fetch('/goto?lat='+encodeURIComponent(la2.value)+'&lon='+encodeURIComponent(lo2.value))
   .then(r=>r.json()).then(d=>{ $('routeErr').textContent=d.msg; navUpd() })">
-  <input id=la2 type=number step=0.0001 placeholder="latitude tujuan">
-  <input id=lo2 type=number step=0.0001 placeholder="longitude tujuan">
+  <input id=la2 type=number step=0.0001 placeholder="latitude tujuan" oninput="gmapsUpd()">
+  <input id=lo2 type=number step=0.0001 placeholder="longitude tujuan" oninput="gmapsUpd()">
   <button>Mulai navigasi</button>
 </form>
+<p><a id=gmaps target=_blank rel=noopener style="font-weight:700"
+  href="https://www.google.com/maps">Buka rute di Google Maps (aplikasi HP)</a>
+  &middot; <a href="/maps">peta di sini</a></p>
 <button class=alt onclick="fetch('/goto?nogeo=1&lat='+encodeURIComponent(la2.value)+'&lon='+encodeURIComponent(lo2.value)).then(r=>r.json()).then(d=>{$('routeErr').textContent=d.msg;navUpd()})">Panah kompas (tanpa rute)</button>
 <p id=routeInfo style="font-size:12px">-</p>
 <p id=routeErr style="font-size:12px;color:#3ddc97"></p>
@@ -3388,8 +3392,22 @@ function upd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   const a=$('lanLink');
   if(lan){ a.href='http://'+lan+'/'; a.textContent='http://'+lan+'/' }
   else { a.href='http://192.168.4.1/'; a.textContent='belum tersambung INDRA' }
+  if($('notifNow')){
+    $('notifNow').textContent = s.unread ? ('- '+s.unread+' belum dibaca')
+      : (s.messages ? '- semua dibaca' : '-');
+    $('lastNotif').textContent = s.last_text
+      ? ('['+(s.last_src||'?')+'] '+(s.last_from||'?')+': '+s.last_text)
+      : 'belum ada pesan';
+  }
   spotUpd(s);
 })}
+function gmapsUpd(){
+  const a=$('gmaps'); if(!a) return;
+  const la=parseFloat(la2.value), lo=parseFloat(lo2.value);
+  if(isFinite(la)&&isFinite(lo))
+    a.href='https://www.google.com/maps/dir/?api=1&destination='+la+','+lo+'&travelmode=driving';
+  else a.href='https://www.google.com/maps';
+}
 function menuCmd(q){fetch('/menu?'+q).then(r=>r.json()).then(()=>upd())}
 function locUpd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   $('locNow').textContent=Number(s.wx_lat).toFixed(4)+', '+Number(s.wx_lon).toFixed(4);
@@ -3508,7 +3526,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('online',()=>syncClock().then(clockUpd));
 $('autoLoc').checked = localStorage.getItem('mochiAutoLoc') !== '0';
-upd(); locUpd(); navUpd(); battUpd(); tgUpd(); clockUpd();
+upd(); locUpd(); navUpd(); battUpd(); tgUpd(); clockUpd(); gmapsUpd();
 if($('autoLoc').checked) startWatch();
 setInterval(locUpd, 30000);
 setInterval(navUpd, 3000);
@@ -3516,52 +3534,116 @@ setInterval(clockUpd, 10000);
 </script>
 )HTML";
 
-// Halaman monitor lokasi: peta Google Maps live tanpa API key.
-// Peta di-render langsung di browser HP (butuh internet di HP), koordinat
-// diambil dari /api/status (sumber: HP/web/IP, bukan modul GPS).
+// Halaman peta + navigasi. Peta memakai OpenStreetMap embed (tanpa API key,
+// boleh di-iframe, tidak kena halaman consent Google yang bikin blank di
+// Android). Tombol navigasi membuka aplikasi Google Maps di HP.
 static const char MAP_HTML[] PROGMEM = R"HTML(
 <!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
-<title>mochi lokasi monitor</title>
+<title>mochi peta</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#121212;color:#eee;margin:0;padding:14px}
 h3{margin:0 0 8px} h3 span{color:#3ddc97;font-weight:400;font-size:14px}
 #info{font-size:13px;line-height:1.6;background:#1c1c1c;border:1px solid #333;
   border-radius:10px;padding:8px 10px;margin-bottom:10px}
 #info b{color:#3ddc97}
-iframe{width:100%;height:65vh;min-height:340px;border:0;border-radius:10px;background:#1c1c1c}
-p{font-size:13px} a{color:#3ddc97}
-button{font:inherit;padding:8px 12px;border-radius:8px;border:0;background:#3ddc97;color:#0b0b0b;font-weight:700}
+iframe{width:100%;height:58vh;min-height:300px;border:0;border-radius:10px;background:#1c1c1c}
+p{font-size:13px;margin:8px 0} a{color:#3ddc97}
+input{font:inherit;padding:8px;border-radius:8px;border:1px solid #444;background:#1c1c1c;color:#eee;width:60%}
+button,.btn{font:inherit;display:inline-block;text-decoration:none;padding:9px 12px;
+  border-radius:8px;border:0;background:#3ddc97;color:#0b0b0b;font-weight:700}
+.btn.alt{background:#263238;color:#3ddc97}
+#err{color:#e57373}
 </style>
-<h3>Lokasi HP <span id=stat>-</span></h3>
+<h3>Peta &amp; navigasi <span id=stat>-</span></h3>
 <div id=info>Menunggu lokasi dari HP...</div>
-<iframe id=map title="Peta Google Maps" loading="lazy"></iframe>
-<p><a id=open target=_blank rel=noopener>Buka di Google Maps</a> &middot; <a href="/">kontrol</a></p>
-<p><button onclick="location.reload()">Muat ulang</button> &middot; otomatis tiap 3 detik</p>
+<iframe id=map title="Peta lokasi" loading="lazy"></iframe>
+<p>
+  <a id=gnav class=btn target=_blank rel=noopener>Navigasi di Google Maps</a>
+  <a id=gview class="btn alt" target=_blank rel=noopener>Lihat lokasi</a>
+</p>
+<form onsubmit="event.preventDefault();cariTujuan()">
+  <input id=q placeholder="cari tujuan, misal: Monas Jakarta">
+  <button>Cari tujuan</button>
+</form>
+<p id=dest>Tujuan: belum dipilih</p>
+<p id=err></p>
+<p style="color:#888;font-size:12px">
+  Peta di atas OpenStreetMap. Tombol navigasi membuka aplikasi Google Maps
+  dengan rute ke tujuan (butuh internet di HP). <a href="/">kembali ke kontrol</a>
+</p>
+<p><button class=alt onclick="resetTujuan()">Posisi saya</button>
+  &middot; otomatis tiap 3 detik</p>
 <script>
 const $ = id => document.getElementById(id);
-let defaultLL = null;   // diisi dari /api/status (lokasi cuaca / HOME)
-let lastLL = '', lastFixLL = '';
-function f(v, d){ return (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'; }
+let curLL = '', curLat = null, curLon = null;
+let destLL = '', destLat = null, destLon = null, destName = '';
+function f(v,d){ return (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'; }
+function osmURL(lat,lon){
+  const d=0.008;
+  return 'https://www.openstreetmap.org/export/embed.html?bbox='
+    + (lon-d).toFixed(6) + ',' + (lat-d).toFixed(6) + ','
+    + (lon+d).toFixed(6) + ',' + (lat+d).toFixed(6)
+    + '&layer=mapnik&marker=' + lat.toFixed(6) + ',' + lon.toFixed(6);
+}
+function gmapsUpd(){
+  const dest = destLL || curLL;
+  const origin = destLL && curLL ? ('&origin=' + curLL) : '';
+  $('gnav').href = dest
+    ? 'https://www.google.com/maps/dir/?api=1&destination=' + dest + origin + '&travelmode=driving'
+    : 'https://www.google.com/maps';
+  $('gview').href = dest
+    ? 'https://www.google.com/maps/search/?api=1&query=' + dest
+    : 'https://www.google.com/maps';
+}
+function drawMap(){
+  const lat = destLat !== null ? destLat : curLat;
+  const lon = destLon !== null ? destLon : curLon;
+  if (lat === null || lon === null || !isFinite(lat) || !isFinite(lon)) return;
+  const ll = lat.toFixed(6) + ',' + lon.toFixed(6);
+  if ($('map').dataset.ll !== ll) {
+    $('map').dataset.ll = ll;
+    $('map').src = osmURL(lat, lon);
+  }
+}
+function resetTujuan(){
+  destLL=''; destLat=null; destLon=null; destName='';
+  $('dest').textContent='Tujuan: belum dipilih';
+  drawMap(); gmapsUpd();
+  $('q').value='';
+}
+function cariTujuan(){
+  const q = $('q').value.trim();
+  if (!q) return;
+  $('err').textContent = 'Mencari "'+q+'"...';
+  fetch('/find?q=' + encodeURIComponent(q)).then(r=>r.json()).then(d=>{
+    if (d.ok) {
+      destLat = d.lat; destLon = d.lon;
+      destLL = d.lat + ',' + d.lon;
+      destName = d.name || q;
+      $('dest').textContent = 'Tujuan: ' + destName;
+      $('err').textContent = '';
+      drawMap(); gmapsUpd();
+    } else {
+      $('err').textContent = d.msg || 'Tempat tidak ditemukan';
+    }
+  }).catch(()=>{ $('err').textContent = 'Gagal mencari (ESP32 tidak merespons)'; });
+}
 function upd(){
   fetch('/api/status').then(r => r.json()).then(s => {
     const g = s.gps || {};
     const fix = !!g.fix;
-    if (!fix && !lastFixLL && typeof s.wx_lat === 'number')
-      defaultLL = f(s.wx_lat,6) + ',' + f(s.wx_lon,6);
-    const ll = fix ? f(g.lat,6) + ',' + f(g.lon,6)
-                   : (lastFixLL || defaultLL || '-6.2088,106.8456');
-    if (fix) lastFixLL = ll;
-    $('stat').textContent = '- ' + (fix ? ('lokasi '+(g.src||'HP')) : 'belum ada lokasi');
-    $('info').innerHTML =
-      'Posisi: <b>' + (fix ? f(g.lat,6) + ', ' + f(g.lon,6) : 'belum tersedia') + '</b><br>' +
-      'Sumber: <b>' + (g.src||'-') + '</b> &middot; WiFi: <b>' + (s.rssi||0) + ' dBm</b><br>' +
-      'Kirim lokasi dari halaman kontrol supaya peta mengikuti HP.';
-    if (ll !== lastLL) {
-      lastLL = ll;
-      const q = encodeURIComponent(ll);
-      $('map').src = 'https://www.google.com/maps?q=' + q + '&z=16&output=embed';
-      $('open').href = 'https://www.google.com/maps?q=' + q + '&z=16';
+    if (fix) { curLat = g.lat; curLon = g.lon; curLL = g.lat + ',' + g.lon; }
+    else if (typeof s.wx_lat === 'number') {
+      curLat = s.wx_lat; curLon = s.wx_lon;
+      curLL = s.wx_lat + ',' + s.wx_lon;
     }
+    $('stat').textContent = '- ' + (fix ? ('lokasi '+(g.src||'HP')) : 'lokasi perkiraan (IP)');
+    $('info').innerHTML =
+      'Posisi: <b>' + (curLat!==null ? f(curLat,6) + ', ' + f(curLon,6) : 'belum tersedia') + '</b><br>' +
+      'Sumber: <b>' + (g.src||s.wx_src||'-') + '</b> &middot; WiFi: <b>' + (s.rssi||0) + ' dBm</b><br>' +
+      'Cari tujuan di bawah, lalu tekan tombol navigasi Google Maps.';
+    if (!destLL && destLat === null) drawMap();
+    gmapsUpd();
   }).catch(() => { $('stat').textContent = '- ESP32 offline'; });
 }
 upd(); setInterval(upd, 3000);
@@ -3583,7 +3665,9 @@ static String urlEncode(const String& s) {
   return out;
 }
 
-// Cari nama tempat lewat Nominatim (gratis, tanpa API key).
+// Cari nama tempat. Nominatim paling akurat untuk nama tempat/POI, tetapi
+// TLS-nya kadang gagal di board ini. Open-Meteo geocoding dipakai sebagai
+// cadangan lewat HTTP biasa (tanpa TLS) supaya pencarian tetap jalan.
 // true -> lat/lon/name terisi. false -> msg siap ditampilkan di web.
 static bool geocodePlace(const String& q, double& la, double& lo,
                          String& name, String& msg) {
@@ -3593,7 +3677,7 @@ static bool geocodePlace(const String& q, double& la, double& lo,
   }
 
   // 1 = sukses, 0 = tidak ada hasil, -1/-2 = gagal, >0 = kode HTTP
-  auto fetchOne = [&](const String& query)->int {
+  auto fetchNominatim = [&](const String& query)->int {
     WiFiClientSecure tls;
     tls.setInsecure();
     HTTPClient http;
@@ -3601,7 +3685,7 @@ static bool geocodePlace(const String& q, double& la, double& lo,
     http.setTimeout(9000);
     http.setUserAgent("mochi-dasai/1.0 (ESP32)");
     String url = "https://nominatim.openstreetmap.org/search?q=" +
-                 urlEncode(query) + "&format=jsonv2&limit=1";
+                 urlEncode(query) + "&format=jsonv2&limit=1&accept-language=id";
     if (!http.begin(tls, url)) return -1;
     int code = http.GET();
     if (code != HTTP_CODE_OK) { http.end(); return code; }
@@ -3617,18 +3701,55 @@ static bool geocodePlace(const String& q, double& la, double& lo,
     return 1;
   };
 
-  int r = fetchOne(q);
+  // Cadangan tanpa TLS: geocoding Open-Meteo (host yang sama dengan cuaca).
+  auto fetchOpenMeteo = [&](const String& query)->int {
+    HTTPClient http;                       // klien HTTP internal (plain)
+    http.setConnectTimeout(5000);
+    http.setTimeout(8000);
+    http.setUserAgent("mochi-dasai/1.0 (ESP32)");
+    String url = "http://geocoding-api.open-meteo.com/v1/search?name=" +
+                 urlEncode(query) + "&count=1&language=id&format=json&countryCode=ID";
+    if (!http.begin(url)) return -1;
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) { http.end(); return code; }
+    String payload = http.getString();
+    http.end();
+    JsonDocument doc;
+    if (deserializeJson(doc, payload)) return -2;
+    JsonArray arr = doc["results"].as<JsonArray>();
+    if (arr.size() == 0) return 0;
+    la = arr[0]["latitude"] | 0.0;
+    lo = arr[0]["longitude"] | 0.0;
+    String nm = String((const char*)(arr[0]["name"] | ""));
+    const char* a1 = arr[0]["admin1"] | "";
+    const char* c  = arr[0]["country"] | "";
+    if (a1 && *a1) { nm += ", "; nm += a1; }
+    if (c  && *c ) { nm += ", "; nm += c;  }
+    name = nm;
+    return 1;
+  };
+
+  int r = fetchNominatim(q);
+  if (r < 0) { delay(400); r = fetchNominatim(q); }   // TLS kadang putus sekali
   // Nama pendek/daerah sering miss -> ulangi dengan ", Indonesia".
   String lower = q; lower.toLowerCase();
   if (r == 0 && lower.indexOf("indonesia") < 0) {
     delay(1100);                       // Nominatim: maksimal 1 request/detik
-    r = fetchOne(q + ", Indonesia");
+    r = fetchNominatim(q + ", Indonesia");
   }
-
   if (r == 1) { msg = ""; return true; }
-  if (r == 0)      msg = "Tempat tidak ditemukan - coba lebih spesifik, misal \"Monas Jakarta\"";
-  else if (r < 0)  msg = "Gagal hubungi server pencarian";
-  else             msg = "Server sibuk, coba lagi beberapa saat";
+
+  int r2 = fetchOpenMeteo(q);
+  Serial.printf("[geo] carik '%s': nominatim=%d openmeteo=%d\n",
+                q.c_str(), r, r2);
+  if (r2 == 1) { msg = ""; return true; }
+
+  if (r == 0 && r2 == 0)
+    msg = "Tempat tidak ditemukan - coba lebih spesifik, misal \"Monas Jakarta\"";
+  else if (r < 0 && r2 < 0)
+    msg = "Gagal hubungi server pencarian (WiFi ESP32)";
+  else
+    msg = "Server sibuk, coba lagi beberapa saat";
   return false;
 }
 
@@ -3694,25 +3815,31 @@ static void applyRouteStep() {
   nav.valid = true;
 }
 
-// Coba beberapa server OSRM publik. ESP32 sering gagal di TLS handshake untuk
-// host ini, jadi plain HTTP dicoba lebih dulu (HTTPS jadi cadangan).
+// Coba beberapa server OSRM publik. HTTP biasa dicoba lebih dulu karena TLS
+// ke host ini sering gagal di board (handshake -1); HTTPS jadi cadangan.
 static bool fetchRoute(const char* host, bool secure, double slon, double slat,
                        double destLon, double destLat, String& payload) {
   WiFiClientSecure tls;
   tls.setInsecure();
-  WiFiClient plain;
   HTTPClient http;
-  http.setConnectTimeout(7000);
-  http.setTimeout(15000);
+  http.setConnectTimeout(6000);
+  http.setTimeout(12000);
   http.setUserAgent("mochi-dasai/1.0");
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 
   char url[240];
   snprintf(url, sizeof(url),
            "%s://%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f"
            "?steps=true&overview=false&geometries=geojson",
            secure ? "https" : "http", host, slon, slat, destLon, destLat);
-  bool begun = secure ? http.begin(tls, url) : http.begin(plain, url);
-  if (!begun) return false;
+  // HTTP biasa pakai klien internal: lebih andal daripada WiFiClient yang
+  // dioper manual (dulu gagal tanpa pesan sama sekali).
+  bool begun = secure ? http.begin(tls, url) : http.begin(url);
+  if (!begun) {
+    Serial.printf("[nav] %s://%s -> begin gagal\n",
+                  secure ? "https" : "http", host);
+    return false;
+  }
 
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
@@ -3722,6 +3849,8 @@ static bool fetchRoute(const char* host, bool secure, double slon, double slat,
     return false;
   }
   payload = http.getString();
+  Serial.printf("[nav] %s://%s -> 200 (%u byte)\n",
+                secure ? "https" : "http", host, (unsigned)payload.length());
   http.end();
   return payload.length() > 0;
 }
@@ -4486,6 +4615,11 @@ static void setupWeb() {
     doc["last_fed"] = lastFed;
     doc["unread"]   = unreadCount;
     doc["messages"] = inboxCount;
+    if (inboxCount) {                 // notif terbaru, tampil juga di web
+      doc["last_src"]  = inbox[0].src;
+      doc["last_from"] = inbox[0].from;
+      doc["last_text"] = inbox[0].text;
+    }
     doc["battery_level"]    = battLevel();
     doc["battery_charging"] = battCharging();
     doc["battery_source"]   = battSource();
@@ -4835,9 +4969,12 @@ void loop() {
     }
   }
 
-  // auto-rotate hanya untuk 6 layar utama, tidak mengganggu menu/mood/makan
+  // auto-rotate hanya untuk 6 layar utama, tidak mengganggu menu/mood/makan.
+  // Kalau ada pesan belum dibaca, tahan layar NOTIF supaya tidak keburu
+  // berganti sendiri sebelum sempat dilihat.
   if (AUTO_ROTATE_MS > 0 &&
-      screen < SCR_MENU && !(navActive() && screen == SCR_NAV)) {
+      screen < SCR_MENU && !(navActive() && screen == SCR_NAV) &&
+      !(screen == SCR_MSG && unreadCount > 0)) {
     static uint32_t lastRotate = 0;
     uint32_t hold = (screen == SCR_FACE) ? (uint32_t)AUTO_ROTATE_MS * 2
                                          : (uint32_t)AUTO_ROTATE_MS;
