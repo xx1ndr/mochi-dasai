@@ -26,6 +26,13 @@ bridge/*token*.txt
 bridge/*secret*
 bridge/*client_id*
 
+# Android APK: artefak build & keystore lokal
+android-app/build/
+android-app/*.apk
+android-app/*.idsig
+android-app/*.keystore
+android-app/*.jks
+
 # Cadangan / hasil eksperimen kredensial
 **/*.env
 **/.env
