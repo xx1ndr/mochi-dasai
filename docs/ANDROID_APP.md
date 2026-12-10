@@ -26,12 +26,30 @@ koordinat manual di halaman web.
 
 ## Tombol di APK
 
-| Tombol | Fungsi |
+| Chip | Fungsi |
 |---|---|
 | **Alamat** | Ubah/simpan alamat mochi di `SharedPreferences` |
 | **Peta** | Buka `<alamat>/maps` |
 | **Lokasi** | Ambil GPS HP, kirim ke `/location?src=hp` |
+| **Monitor** | Status HP, izin notifikasi, sakelar penerusan notif, muat ulang |
 | **Muat** | Muat ulang halaman |
+
+APK adalah **agen monitoring HP**:
+
+- **Baterai + jaringan** — saat dibuka dan tiap 10 menit (hanya kalau level
+  berubah ≥5%, status cas berubah, atau jaringan berubah) mengirim
+  `/battery?level=<0-100>&charging=<0|1>&net=wifi|data|off`.
+  Tidak perlu MacroDroid/Shortcuts.
+- **Notifikasi Android** — `MochiNotifService` (NotificationListenerService)
+  membaca notifikasi baru lalu memanggil
+  `/notify?src=WA&from=<judul>&text=<isi>`. Label `src` dipetakan otomatis:
+  WhatsApp `WA`, Telegram `TG`, Instagram `IG`, lainnya `HP`.
+  Butuh izin **Akses notifikasi** (dibuka dari chip Monitor).
+  Ringkasan grup dan notifikasi layanan latar dilewati; teks dipotong 120
+  karakter; duplikat <3 detik diabaikan.
+
+Firmware menampilkannya di layar **MONITOR HP** (baterai, cas, wifi/data,
+jumlah notif belum dibaca) dan di kartu **monitor HP** pada web.
 
 Alamat default dicoba berurutan saat pertama buka:
 
@@ -42,24 +60,44 @@ Alamat default dicoba berurutan saat pertama buka:
 Kalau alamat tersimpan sendiri (bukan salah satu default), APK tidak
 mencoba alamat lain; tampil halaman bantuan **Tidak bisa terhubung**.
 
-Status bar tipis di bawah tombol menampilkan alamat yang sedang tersambung
-atau pesan gagal. Halaman error bawaan WebView diganti halaman bantuan
-berwarna gelap.
+Baris status di bawah judul menampilkan alamat yang sedang tersambung atau
+pesan gagal. Halaman error bawaan WebView diganti kartu bantuan berwarna
+gelap.
+
+## Tampilan
+
+Gaya **Pixel OS / Material You**, tanpa AndroidX:
+
+- latar `#101114`, permukaan `#17181B`, chip `#23252B`;
+- judul besar *Mochi Dasai* + baris status kecil;
+- aksi berupa **chip pil** yang bisa digeser horizontal;
+- WebView di dalam **kartu sudut membulat** (20dp, `clipToOutline`);
+- aksen mengikuti warna sistem `system_accent1_200` di Android 12+, cadangan
+  hijau `#3DDC97`;
+- ikon adaptif (background gelap + cincin/M) dan **monochrome layer** untuk
+  ikon bertema Android 13+.
 
 ## Struktur proyek
 
 ```
 android-app/
   AndroidManifest.xml
-  build_apk.ps1              # build tanpa Gradle
-  res/drawable/ic_launcher.png
+  build_apk.ps1                  # build tanpa Gradle
+  res/drawable/ic_launcher.png   # fallback
+  res/drawable/ic_launcher_foreground.png
+  res/drawable/ic_launcher_monochrome.png
+  res/mipmap-*/ic_launcher.png   # legacy per density
+  res/mipmap-anydpi-v26/ic_launcher.xml
   res/values/strings.xml
+  res/values/colors.xml
   src/com/xx1ndr/mochi/MainActivity.java
-  MochiDasai.apk             # hasil build, tidak di-commit
+  src/com/xx1ndr/mochi/MochiNotifService.java
+  MochiDasai.apk                 # hasil build, tidak di-commit
 ```
 
-Tidak ada AndroidX, tidak ada Gradle. Semua UI dibuat dari kode
-(`LinearLayout`, `Button`, `WebView`) supaya build cukup dengan tool SDK.
+Tidak ada AndroidX, tidak ada Gradle. UI dibuat dari kode (`LinearLayout`,
+`TextView` chip, `HorizontalScrollView`, `WebView`) dan drawable program
+(`GradientDrawable`, `RippleDrawable`).
 
 ## Build
 
@@ -124,13 +162,25 @@ adb uninstall com.xx1ndr.mochi
 - Config changes (rotasi) ditangani activity sendiri, WebView tidak dimuat
   ulang.
 - `Back` HP = riwayat WebView.
+- `MochiNotifService` memakai `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE`
+  (permission sistem, bukan izin runtime) dan `android:exported="true"` supaya
+  bisa di-bind SystemUI. Service membaca alamat dari `SharedPreferences` yang
+  sama dengan activity.
+- `<queries>` untuk intent MAIN/LAUNCHER dibutuhkan agar nama aplikasi
+  pengirim notifikasi terbaca di Android 11+ (tanpa `QUERY_ALL_PACKAGES`).
+- Baterai/jaringan hanya ditulis ke NVS kalau berubah, supaya flash tidak
+  cepat aus saat APK melapor tiap 10 menit.
 
 ## Uji cepat
 
-1. Buka APK saat HP di WiFi `INDRA` → halaman utama mochi muncul.
-2. Kirim notifikasi dari MacroDroid/`/notify` → muncul di web.
-3. Tekan **Peta** → `/maps` terbuka, tombol Google Maps membuka aplikasi Maps.
-4. Tekan **Lokasi** → izinkan akses lokasi → status "lokasi HP terkirim",
+1. Buka APK saat HP di WiFi `INDRA` → header Pixel, chip, dan halaman mochi
+   muncul di kartu membulat.
+2. Chip **Peta** → `/maps` terbuka, tombol Google Maps membuka aplikasi Maps.
+3. Chip **Lokasi** → izinkan akses lokasi → status "lokasi HP terkirim",
    cek `http://192.168.1.50/api/status` (`gps.src = "hp"`).
-5. Pindah ke hotspot `mochi-dasai` → **Alamat** → `192.168.4.1` → **Muat**.
-6. Matikan mochi → buka APK → muncul halaman bantuan, bukan error putih.
+4. Chip **Monitor** → cek baterai/jaringan, tekan **Akses notifikasi**,
+   aktifkan **Mochi Dasai**.
+5. Kirim pesan WhatsApp/Telegram → layar OLED pindah ke notif, sumber `WA`
+   atau `TG`, web menampilkan unread.
+6. Pindah ke hotspot `mochi-dasai` → **Alamat** → `192.168.4.1` → **Muat**.
+7. Matikan mochi → buka APK → muncul kartu bantuan, bukan error putih.

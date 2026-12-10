@@ -5,15 +5,26 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.provider.Settings;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
@@ -28,8 +39,9 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -48,14 +60,18 @@ public class MainActivity extends Activity {
   };
   private static final int REQ_LOC = 10;
 
-  private static final int BG     = 0xFF121212;
-  private static final int BAR    = 0xFF1C1C1C;
-  private static final int ACCENT = 0xFF3DDC97;
-  private static final int TEXT   = 0xFFEEEEEE;
+  // Palet gelap ala Pixel OS / Material You.
+  private static final int BG      = 0xFF101114;
+  private static final int SURFACE = 0xFF17181B;
+  private static final int CHIP    = 0xFF23252B;
+  private static final int ACCENT  = 0xFF3DDC97;
+  private static final int TEXT    = 0xFFE3E3E3;
+  private static final int MUTED   = 0xFF9AA0A6;
 
   private WebView web;
   private ProgressBar bar;
   private TextView status;
+  private int accent = ACCENT;
   private String baseUrl = DEFAULTS[0];
   private boolean usingDefault = true;
   private int defaultTry = 0;
@@ -63,55 +79,98 @@ public class MainActivity extends Activity {
   private boolean pendingLocation = false;
   private boolean locationDone = false;
 
+  private final Handler battHandler = new Handler(Looper.getMainLooper());
+  private int lastBattLevel = -1;
+  private boolean lastBattChg = false;
+  private String lastNet = "off";
+  private final Runnable battTick = new Runnable() {
+    @Override public void run() {
+      reportBattery(false);
+      battHandler.postDelayed(this, 10 * 60 * 1000);
+    }
+  };
+
   @Override
   protected void onCreate(Bundle saved) {
     super.onCreate(saved);
 
+    accent = dynamicAccent();
     getWindow().setStatusBarColor(BG);
     getWindow().setNavigationBarColor(BG);
+    if (Build.VERSION.SDK_INT >= 29)
+      getWindow().setNavigationBarContrastEnforced(false);
 
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setBackgroundColor(BG);
 
-    LinearLayout top = new LinearLayout(this);
-    top.setOrientation(LinearLayout.HORIZONTAL);
-    top.setBackgroundColor(BAR);
-    top.setGravity(Gravity.CENTER_VERTICAL);
-    top.setPadding(dp(4), dp(4), dp(4), dp(4));
-    top.addView(barButton("Alamat", new View.OnClickListener() {
-      @Override public void onClick(View v) { showAddressDialog(); }
-    }), weighted());
-    top.addView(barButton("Peta", new View.OnClickListener() {
-      @Override public void onClick(View v) { openMaps(); }
-    }), weighted());
-    top.addView(barButton("Lokasi", new View.OnClickListener() {
-      @Override public void onClick(View v) { sendPhoneLocation(); }
-    }), weighted());
-    top.addView(barButton("Muat", new View.OnClickListener() {
-      @Override public void onClick(View v) { loadPage(baseUrl); }
-    }), weighted());
-    root.addView(top, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    // Header ala Pixel OS: judul besar, status kecil, lalu baris chip pil.
+    LinearLayout header = new LinearLayout(this);
+    header.setOrientation(LinearLayout.VERTICAL);
+    header.setPadding(dp(20), dp(14), dp(20), dp(6));
+
+    TextView title = new TextView(this);
+    title.setText("Mochi Dasai");
+    title.setTextSize(26);
+    title.setTextColor(TEXT);
+    title.setLetterSpacing(0.01f);
+    title.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+    header.addView(title);
 
     status = new TextView(this);
-    status.setTextSize(11);
-    status.setTextColor(ACCENT);
+    status.setTextSize(12);
+    status.setTextColor(MUTED);
     status.setSingleLine(true);
-    status.setPadding(dp(10), dp(2), dp(10), dp(2));
+    status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    status.setPadding(0, dp(2), 0, 0);
     status.setText("menyiapkan...");
-    root.addView(status, new LinearLayout.LayoutParams(
+    header.addView(status);
+
+    HorizontalScrollView hs = new HorizontalScrollView(this);
+    hs.setHorizontalScrollBarEnabled(false);
+    hs.setClipToPadding(false);
+    hs.setPadding(0, dp(12), 0, dp(2));
+    LinearLayout chips = new LinearLayout(this);
+    chips.setOrientation(LinearLayout.HORIZONTAL);
+    chips.addView(chip("Alamat", new View.OnClickListener() {
+      @Override public void onClick(View v) { showAddressDialog(); }
+    }));
+    chips.addView(chip("Peta", new View.OnClickListener() {
+      @Override public void onClick(View v) { openMaps(); }
+    }));
+    chips.addView(chip("Lokasi", new View.OnClickListener() {
+      @Override public void onClick(View v) { sendPhoneLocation(); }
+    }));
+    chips.addView(chip("Monitor", new View.OnClickListener() {
+      @Override public void onClick(View v) { showMonitorDialog(); }
+    }));
+    chips.addView(chip("Muat", new View.OnClickListener() {
+      @Override public void onClick(View v) { loadPage(baseUrl); }
+    }));
+    hs.addView(chips);
+    header.addView(hs);
+    root.addView(header, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
     bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
     bar.setIndeterminate(false);
     bar.setMax(100);
     bar.setVisibility(View.GONE);
-    root.addView(bar, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+    bar.setProgressTintList(ColorStateList.valueOf(accent));
+    bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x00000000));
+    LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
+    barLp.setMarginStart(dp(20));
+    barLp.setMarginEnd(dp(20));
+    root.addView(bar, barLp);
 
     web = new WebView(this);
-    web.setBackgroundColor(BG);
+    web.setBackgroundColor(SURFACE);
+    GradientDrawable card = new GradientDrawable();
+    card.setColor(SURFACE);
+    card.setCornerRadius(dp(20));
+    web.setBackground(card);
+    web.setClipToOutline(true);
     WebSettings s = web.getSettings();
     s.setJavaScriptEnabled(true);
     s.setDomStorageEnabled(true);
@@ -191,8 +250,10 @@ public class MainActivity extends Activity {
       }
     });
 
-    root.addView(web, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+    webLp.setMargins(dp(10), dp(2), dp(10), dp(10));
+    root.addView(web, webLp);
     setContentView(root);
 
     SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -209,24 +270,41 @@ public class MainActivity extends Activity {
     }
     if (Build.VERSION.SDK_INT >= 23) ensureLocationPermission(false);
     loadPage(baseUrl);
+    startBattery();
   }
 
-  private LinearLayout.LayoutParams weighted() {
-    return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+  private int dynamicAccent() {
+    if (Build.VERSION.SDK_INT >= 31) {
+      try {
+        return getColor(android.R.color.system_accent1_200);
+      } catch (Exception ignored) {
+      }
+    }
+    return ACCENT;
   }
 
-  private Button barButton(String label, View.OnClickListener l) {
-    Button b = new Button(this);
-    b.setText(label);
-    b.setTextSize(12);
-    b.setAllCaps(false);
-    b.setTextColor(ACCENT);
-    b.setBackgroundColor(BAR);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
-    b.setPadding(dp(2), dp(8), dp(2), dp(8));
-    b.setOnClickListener(l);
-    return b;
+  private TextView chip(String label, View.OnClickListener l) {
+    TextView t = new TextView(this);
+    t.setText(label);
+    t.setTextSize(13);
+    t.setTextColor(accent);
+    t.setGravity(Gravity.CENTER);
+    t.setPadding(dp(16), dp(9), dp(16), dp(9));
+
+    GradientDrawable bg = new GradientDrawable();
+    bg.setColor(CHIP);
+    bg.setCornerRadius(dp(20));
+    t.setBackground(new RippleDrawable(
+        ColorStateList.valueOf(0x33FFFFFF), bg, null));
+    t.setClickable(true);
+    t.setFocusable(true);
+    t.setOnClickListener(l);
+
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.setMarginEnd(dp(8));
+    t.setLayoutParams(lp);
+    return t;
   }
 
   private int dp(int v) {
@@ -320,17 +398,21 @@ public class MainActivity extends Activity {
 
   private void showOffline() {
     String html = "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
-        + "<body style='background:#121212;color:#eee;font-family:sans-serif;padding:22px'>"
-        + "<h2 style='color:#3ddc97;margin:0 0 12px'>Tidak bisa terhubung</h2>"
-        + "<p>Pastikan HP dan mochi ada di jaringan yang sama:</p>"
-        + "<ol style='line-height:1.7'>"
-        + "<li>WiFi rumah <b>INDRA</b> &rarr; alamat <b>192.168.1.50</b></li>"
-        + "<li>Hotspot <b>mochi-dasai</b> &rarr; alamat <b>192.168.4.1</b></li>"
-        + "</ol>"
-        + "<p>Tekan tombol <b>Alamat</b> di atas untuk mengganti alamat, "
+        + "<body style='background:#101114;color:#e3e3e3;font-family:Roboto,sans-serif;"
+        + "padding:24px;line-height:1.55'>"
+        + "<div style='background:#17181b;border-radius:24px;padding:22px'>"
+        + "<h2 style='color:#3ddc97;margin:0 0 10px;font-weight:500'>Tidak bisa terhubung</h2>"
+        + "<p style='color:#9aa0a6;margin:0 0 16px'>Pastikan HP dan mochi ada di jaringan "
+        + "yang sama.</p>"
+        + "<div style='background:#23252b;border-radius:18px;padding:14px 16px;margin:0 0 10px'>"
+        + "WiFi rumah <b>INDRA</b><br><span style='color:#3ddc97'>192.168.1.50</span></div>"
+        + "<div style='background:#23252b;border-radius:18px;padding:14px 16px;margin:0 0 16px'>"
+        + "Hotspot <b>mochi-dasai</b><br><span style='color:#3ddc97'>192.168.4.1</span></div>"
+        + "<p style='margin:0'>Tekan chip <b>Alamat</b> di atas untuk mengganti alamat, "
         + "lalu <b>Muat</b>.</p>"
-        + "<p style='color:#888;font-size:13px'>Kalau baru menyalakan mochi, tunggu "
-        + "15&ndash;20 detik sampai WiFi tersambung.</p></body>";
+        + "<p style='color:#9aa0a6;font-size:13px;margin:14px 0 0'>Kalau baru menyalakan "
+        + "mochi, tunggu 15&ndash;20 detik sampai WiFi tersambung.</p>"
+        + "</div></body>";
     web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
   }
 
@@ -487,6 +569,158 @@ public class MainActivity extends Activity {
     }).start();
   }
 
+  private void startBattery() {
+    battHandler.removeCallbacks(battTick);
+    reportBattery(false);
+    battHandler.postDelayed(battTick, 10 * 60 * 1000);
+  }
+
+  private void reportBattery(boolean force) {
+    Intent i;
+    try {
+      i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    } catch (Exception e) {
+      return;
+    }
+    if (i == null) return;
+
+    int lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+    int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+    if (lvl < 0) return;
+    if (scale > 0) lvl = Math.round(lvl * 100f / scale);
+
+    int st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+    boolean chg = st == BatteryManager.BATTERY_STATUS_CHARGING
+        || st == BatteryManager.BATTERY_STATUS_FULL;
+
+    String net = currentNet();
+    if (!force && lastBattLevel >= 0 && Math.abs(lvl - lastBattLevel) < 5
+        && chg == lastBattChg && net.equals(lastNet)) {
+      return;
+    }
+    lastBattLevel = lvl;
+    lastBattChg = chg;
+    lastNet = net;
+
+    final String url = normalizeBase(baseUrl) + "battery?level=" + lvl
+        + "&charging=" + (chg ? "1" : "0") + "&net=" + net;
+    new Thread(new Runnable() {
+      @Override public void run() {
+        try {
+          HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+          c.setConnectTimeout(4000);
+          c.setReadTimeout(4000);
+          c.getResponseCode();
+          c.disconnect();
+        } catch (Exception ignored) {
+        }
+      }
+    }).start();
+  }
+
+  private String currentNet() {
+    try {
+      ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+      if (cm == null) return "off";
+      Network n = cm.getActiveNetwork();
+      if (n == null) return "off";
+      NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+      if (nc == null) return "off";
+      if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "wifi";
+      if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "data";
+      if (nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "eth";
+      if (nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return "vpn";
+      return "on";
+    } catch (Exception e) {
+      return "off";
+    }
+  }
+
+  private boolean notifAccessEnabled() {
+    try {
+      String flat = Settings.Secure.getString(getContentResolver(),
+          "enabled_notification_listeners");
+      return flat != null && flat.contains(getPackageName());
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private void openNotifAccess() {
+    Toast.makeText(this, "Aktifkan \"Mochi Dasai\" di daftar akses notifikasi",
+        Toast.LENGTH_LONG).show();
+    try {
+      startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+    } catch (Exception e) {
+      try {
+        startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+      } catch (Exception e2) {
+        Toast.makeText(this, "Buka Setelan > Notifikasi > Akses notifikasi",
+            Toast.LENGTH_LONG).show();
+      }
+    }
+  }
+
+  private void showMonitorDialog() {
+    int lvl = lastBattLevel;
+    boolean chg = lastBattChg;
+    String net = currentNet();
+    boolean access = notifAccessEnabled();
+
+    LinearLayout box = new LinearLayout(this);
+    box.setOrientation(LinearLayout.VERTICAL);
+    box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+    TextView info = new TextView(this);
+    info.setTextSize(14);
+    info.setTextColor(TEXT);
+    info.setLineSpacing(dp(2), 1f);
+    info.setText("Baterai: "
+        + (lvl < 0 ? "-" : (lvl + "%" + (chg ? " (mengisi)" : "")))
+        + "\nJaringan: " + net
+        + "\nAkses notifikasi: " + (access ? "aktif" : "belum aktif"));
+    box.addView(info);
+
+    final CheckBox cb = new CheckBox(this);
+    cb.setText("Teruskan notifikasi ke mochi");
+    cb.setTextColor(TEXT);
+    cb.setTextSize(14);
+    cb.setChecked(getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("notif_on", true));
+    cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+      @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean("notif_on", checked).apply();
+      }
+    });
+    box.addView(cb);
+
+    TextView hint = new TextView(this);
+    hint.setTextSize(12);
+    hint.setTextColor(0xFF888888);
+    hint.setPadding(0, dp(6), 0, 0);
+    hint.setText("Notifikasi WhatsApp/Telegram/aplikasi lain diteruskan otomatis "
+        + "setelah izin diberikan. Hanya notifikasi baru yang dikirim.");
+    box.addView(hint);
+
+    new AlertDialog.Builder(this)
+        .setTitle("Monitor HP")
+        .setView(box)
+        .setPositiveButton("Akses notifikasi",
+            new android.content.DialogInterface.OnClickListener() {
+              @Override public void onClick(android.content.DialogInterface d, int w) {
+                openNotifAccess();
+              }
+            })
+        .setNeutralButton("Muat ulang",
+            new android.content.DialogInterface.OnClickListener() {
+              @Override public void onClick(android.content.DialogInterface d, int w) {
+                loadPage(baseUrl);
+              }
+            })
+        .setNegativeButton("Tutup", null)
+        .show();
+  }
+
   @Override
   public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
     super.onRequestPermissionsResult(req, perms, res);
@@ -510,6 +744,7 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onPause() {
+    battHandler.removeCallbacks(battTick);
     if (web != null) web.onPause();
     super.onPause();
   }
@@ -518,6 +753,7 @@ public class MainActivity extends Activity {
   protected void onResume() {
     super.onResume();
     if (web != null) web.onResume();
+    startBattery();
   }
 
   @Override

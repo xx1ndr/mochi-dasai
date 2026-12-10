@@ -361,14 +361,20 @@ curl -X POST -H "Content-Type: application/json" ^
 
 (`^` itu line continuation di Windows CMD; di PowerShell pakai backtick.)
 
-### Baterai iPhone
+### Baterai / monitoring HP
 
-Layar **BATERAI HP** (dan persentase kecil di status bar) menampilkan daya
-iPhone yang dikirim lewat Shortcuts. Cara pasang otomatisasi ada di
-[`docs/IPHONE_BATTERY.md`](docs/IPHONE_BATTERY.md). Tes cepat:
+Layar **MONITOR HP** (dan persentase kecil di status bar) menampilkan daya HP,
+status cas, dan jaringan terakhir.
+
+- **Android** — APK Mochi Dasai mengirim otomatis (bagian 4), termasuk
+  `net=wifi|data|off` dan notifikasi.
+- **iPhone** — lewat Shortcuts, cara pasang di
+  [`docs/IPHONE_BATTERY.md`](docs/IPHONE_BATTERY.md).
+
+Tes cepat:
 
 ```
-http://192.168.4.1/battery?level=85&charging=1
+http://192.168.4.1/battery?level=85&charging=1&net=wifi
 ```
 
 Data terakhir disimpan di NVS, jadi tetap tampil setelah reboot (ditandai
@@ -384,8 +390,9 @@ browser dan mengetik alamat tiap kali.
 |---|---|
 | File | `android-app/MochiDasai.apk` |
 | Package | `com.xx1ndr.mochi` |
-| Ukuran | ± 25 KB |
+| Ukuran | ± 65 KB |
 | Android | 6.0+ (minSdk 23), target 34 |
+| Tampilan | gelap ala **Pixel OS / Material You** (judul besar, chip pil, kartu membulat, ikon adaptif) |
 
 Fitur:
 
@@ -399,8 +406,21 @@ Fitur:
   Ini pengganti `navigator.geolocation` yang diblokir browser di `http://`
   (lihat catatan HTTPS di atas), jadi cuaca & navigasi tetap ikut posisi HP.
 - **Muat** — memuat ulang halaman.
+- **Monitor** — status HP (baterai, cas, jaringan), tombol **Akses notifikasi**,
+  dan sakelar **Teruskan notifikasi ke mochi**. APK mengirim
+  `/battery?level=...&charging=...&net=wifi|data|off` saat dibuka dan tiap
+  10 menit kalau ada perubahan. Layar OLED berubah jadi **MONITOR HP**.
+- **Notifikasi Android otomatis** — setelah izin *Akses notifikasi* diberikan,
+  notifikasi WhatsApp/Telegram/Instagram/dll diteruskan ke `/notify` dengan
+  label `WA`, `TG`, `IG`, atau `HP`. Tidak perlu MacroDroid; hanya notifikasi
+  baru yang dikirim (bukan yang lama), ringkasan grup dilewati.
 - Link ke Google Maps/OpenStreetMap dibuka di aplikasi browser/maps, bukan
   di dalam WebView. Tombol *Back* HP kembali ke halaman sebelumnya.
+
+Memberi izin notifikasi: buka chip **Monitor** → **Akses notifikasi** →
+aktifkan **Mochi Dasai** di daftar → kembali. Kalau tidak muncul di daftar,
+buka **Setelan → Notifikasi → Akses notifikasi**. Di HP tertentu menu ini ada
+di **Setelan → Aplikasi → Akses khusus → Akses notifikasi**.
 
 Cara pasang:
 
@@ -439,6 +459,10 @@ Catatan:
 
 ESP32 **tidak bisa** membaca WhatsApp sendiri. Harus ada yang meneruskan.
 Pilih satu sesuai perangkatmu.
+
+> **Android:** APK **Mochi Dasai** (bagian 4) sudah meneruskan notifikasi
+> semua aplikasi otomatis setelah izin **Akses notifikasi** diberikan
+> (chip **Monitor**). Opsi MacroDroid di bawah tinggal cadangan.
 
 ### Opsi A — iPhone: Shortcut "Kirim ke Mochi" (manual, aman)
 

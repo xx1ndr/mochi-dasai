@@ -60,7 +60,7 @@ static Screen screen = SCR_FACE;
 
 static const char* SCREEN_NAME[] = {
   "wajah", "jam", "navigasi", "cuaca", "notif", "spotify", "lirik",
-  "sistem", "baterai", "menu", "ubah mood", "makan"
+  "sistem", "monitor hp", "menu", "ubah mood", "makan"
 };
 
 // ---- mood & interaksi ----
@@ -181,10 +181,12 @@ static uint16_t frameBytes = 0;    // byte yang benar-benar dikirim ke OLED
 static uint8_t  oledSentBuf[MOOD_FRAME_BYTES];
 static bool     oledSentValid = false;
 
-// Baterai iPhone, dikirim Shortcuts lewat HTTP (atau lewat kabel: B<level>|<0/1>).
+// Monitoring HP (Android lewat APK, iOS lewat Shortcuts; atau kabel: B<level>|<0/1>).
 static int8_t   phoneBatt     = -1;   // -1 = belum pernah ada data
 static bool     phoneCharging = false;
 static uint32_t phoneBattAt   = 0;
+static char     phoneNet[10]  = "";   // "wifi", "data", "off", atau "" (belum ada)
+static uint32_t phoneNetAt    = 0;
 
 // Baterai hardware ESP32 (pembagi tegangan + pin CHRG TP4056).
 // Kalau tidak ada pembaca hardware, data iPhone yang dipakai.
@@ -313,15 +315,40 @@ static const char* resetReasonName(esp_reset_reason_t r) {
   }
 }
 
-/* Simpan baterai HP. level -1 berarti "hapus data". */
+/* Simpan baterai HP. level -1 berarti "hapus data". Tulis NVS hanya kalau
+   berubah supaya flash tidak cepat aus saat APK mengirim berkala. */
 static void setPhoneBattery(int level, bool charging) {
   if (level < 0 || level > 100) return;
+  bool changed = (level != phoneBatt) || (charging != phoneCharging);
   phoneBatt     = (int8_t)level;
   phoneCharging = charging;
   phoneBattAt   = millis();
-  nvsSet("batt", (uint32_t)level);
-  nvsSet("battchg", charging ? 1u : 0u);
-  Serial.printf("[baterai] HP %d%% %s\n", level, charging ? "(mengisi)" : "");
+  if (changed) {
+    nvsSet("batt", (uint32_t)level);
+    nvsSet("battchg", charging ? 1u : 0u);
+  }
+  Serial.printf("[monitor] baterai HP %d%% %s\n", level,
+                charging ? "(mengisi)" : "");
+}
+
+/* Jaringan HP: "wifi", "data", "off". Dari APK Android lewat /battery?net=.. */
+static void setPhoneNet(const char* net) {
+  char n[sizeof(phoneNet)];
+  size_t j = 0;
+  if (net) {
+    for (size_t i = 0; net[i] && j < sizeof(n) - 1; ++i) {
+      char c = net[i];
+      if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) n[j++] = c;
+    }
+  }
+  n[j] = 0;
+  if (j == 0) snprintf(n, sizeof(n), "off");
+  if (strcmp(n, phoneNet) == 0 && phoneNetAt) { phoneNetAt = millis(); return; }
+  snprintf(phoneNet, sizeof(phoneNet), "%s", n);
+  phoneNetAt = millis();
+  prefs.putString("phonnet", phoneNet);
+  Serial.printf("[monitor] jaringan HP: %s\n", phoneNet);
 }
 
 /* Baterai yang ditampilkan: hardware ESP32 lebih prioritas kalau ada. */
@@ -2276,14 +2303,18 @@ static void drawMsg() {
 }
 
 static void drawBattery() {
-  char b[32];
+  char b[40];
   int  lvl = battLevel();
   bool chg = battCharging();
   const char* src = battSource();
+  bool hp = hwBatt < 0;                 // tidak ada ADC -> data dari HP
 
   oled.setFont(u8g2_font_6x10_tf);
-  oled.drawStr(0, 9, "BATERAI");
-  oled.drawStr(127 - oled.getStrWidth(src), 9, src);
+  oled.drawStr(0, 9, hp ? "MONITOR HP" : "BATERAI");
+  if (hp && phoneNet[0])
+    oled.drawStr(127 - oled.getStrWidth(phoneNet), 9, phoneNet);
+  else
+    oled.drawStr(127 - oled.getStrWidth(src), 9, src);
 
   if (lvl < 0) {
     oled.setFont(u8g2_font_helvB14_tf);
@@ -2291,7 +2322,7 @@ static void drawBattery() {
     oled.setFont(u8g2_font_6x10_tf);
     oled.drawStr(20, 42, "belum ada data");
     oled.setFont(u8g2_font_5x7_tf);
-    oled.drawStr(0, 62, "pasang pembagi / kirim B<level>");
+    oled.drawStr(0, 62, hp ? "buka APK Mochi di HP" : "pasang pembagi tegangan");
     return;
   }
 
@@ -2327,7 +2358,14 @@ static void drawBattery() {
     else                 snprintf(b, sizeof(b), "%luh lalu", (unsigned long)(age / 3600));
   }
   oled.drawStr(127 - oled.getStrWidth(b), 53, b);
-  snprintf(b, sizeof(b), "dari %s (ADC / WiFi)", src);
+  if (hp) {
+    if (unreadCount)
+      snprintf(b, sizeof(b), "notif %u belum dibaca", (unsigned)unreadCount);
+    else
+      snprintf(b, sizeof(b), "HP terhubung");
+  } else {
+    snprintf(b, sizeof(b), "dari %s (ADC)", src);
+  }
   oled.drawStr(0, 63, b);
 }
 
@@ -3265,20 +3303,27 @@ a{color:#3ddc97}
   <button>Kirim</button>
 </form>
 <p id=lastNotif style="font-size:13px;color:#3ddc97;margin:4px 0 8px">-</p>
-<h3>baterai HP <span id=battNow>-</span></h3>
+<h3>monitor HP <span id=battNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
-  Otomatis dari HP (Android/iOS) lewat aplikasi/Shortcuts (cara pasang di
-  README). Bisa juga isi manual di sini untuk mencoba.
+  Otomatis dari APK Mochi (Android) atau Shortcuts (iOS): baterai, status cas,
+  dan jaringan. Bisa juga isi manual di sini untuk mencoba.
 </p>
 <form onsubmit="event.preventDefault();
-  fetch('/battery?level='+encodeURIComponent(bl.value)+'&charging='+encodeURIComponent(bc.value))
+  fetch('/battery?level='+encodeURIComponent(bl.value)+'&charging='+encodeURIComponent(bc.value)
+    +(bn.value?'&net='+encodeURIComponent(bn.value):''))
   .then(r=>r.json()).then(()=>battUpd())">
   <input id=bl type=number min=0 max=100 value=85 placeholder="level 0-100">
   <select id=bc>
     <option value=0>tidak mengisi</option>
     <option value=1>mengisi</option>
   </select>
-  <button>Kirim baterai</button>
+  <select id=bn>
+    <option value="">jaringan -</option>
+    <option value=wifi>wifi</option>
+    <option value=data>data</option>
+    <option value=off>off</option>
+  </select>
+  <button>Kirim status HP</button>
 </form>
 <h3>bot Telegram <span id=tgNow>-</span></h3>
 <p style="font-size:12px;color:#888;margin:0 0 6px">
@@ -3414,7 +3459,9 @@ function locUpd(){fetch('/api/status').then(r=>r.json()).then(s=>{
   $('geoSrc').textContent='Sumber: '+s.wx_src;
 })}
 function battUpd(){fetch('/battery').then(r=>r.json()).then(b=>{
-  $('battNow').textContent = b.level<0 ? '-' : b.level+'% '+(b.charging?'(mengisi)':'');
+  const net = b.net ? ' · '+b.net : '';
+  $('battNow').textContent = b.level<0
+    ? ('-' + net) : b.level+'% '+(b.charging?'(mengisi) ':'')+net;
 })}
 function tgUpd(){fetch('/telegram').then(r=>r.json()).then(t=>{
   $('tgNow').textContent = t.active ? 'aktif' : '-';
@@ -4174,26 +4221,29 @@ static void setupWeb() {
   web.on("/notify", HTTP_GET, []() {
     String from = web.arg("from");
     String text = web.arg("text");
+    String src  = web.arg("src");     // mis. WA, TG, IG (dari APK Android)
     if (text.length() == 0) {
       web.send(400, "application/json", "{\"ok\":false,\"err\":\"text kosong\"}");
       return;
     }
-    addNotification("WA", from.c_str(), text.c_str());
+    addNotification(src.length() ? src.c_str() : "WA", from.c_str(), text.c_str());
     web.send(200, "application/json", "{\"ok\":true}");
   });
 
-  // notifikasi lewat POST: json {"from":"..","text":".."} atau form biasa
+  // notifikasi lewat POST: json {"src":"WA","from":"..","text":".."} atau form biasa
   web.on("/notify", HTTP_POST, []() {
-    String from, text;
+    String from, text, src;
     if (web.hasArg("plain")) {
       String body = web.arg("plain");
       JsonDocument doc;
       if (body.length() && body[0] == '{' && !deserializeJson(doc, body)) {
+        src  = String((const char*)(doc["src"] | ""));
         from = String((const char*)(doc["from"] | "WhatsApp"));
         text = String((const char*)(doc["text"] | ""));
       }
     }
     if (text.length() == 0) {
+      src  = web.arg("src");
       from = web.arg("from");
       text = web.arg("text");
     }
@@ -4201,7 +4251,7 @@ static void setupWeb() {
       web.send(400, "application/json", "{\"ok\":false,\"err\":\"text kosong\"}");
       return;
     }
-    addNotification("WA", from.c_str(), text.c_str());
+    addNotification(src.length() ? src.c_str() : "WA", from.c_str(), text.c_str());
     web.send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -4338,7 +4388,8 @@ static void setupWeb() {
     web.send(200, "application/json", "{\"ok\":true}");
   });
 
-  // baterai iPhone dari Shortcuts: /battery?level=85&charging=1
+  // monitoring HP dari APK Android / Shortcuts iPhone:
+  //   /battery?level=85&charging=1&net=wifi
   web.on("/battery", HTTP_GET, []() {
     if (web.hasArg("level")) {
       int lvl = web.arg("level").toInt();
@@ -4348,10 +4399,11 @@ static void setupWeb() {
                  (cs == "1" || cs == "true" || cs == "yes" || cs == "on");
       setPhoneBattery(lvl, chg);
     }
-    char out[96];
+    if (web.hasArg("net")) setPhoneNet(web.arg("net").c_str());
+    char out[112];
     snprintf(out, sizeof(out),
-             "{\"ok\":true,\"level\":%d,\"charging\":%s}",
-             (int)phoneBatt, phoneCharging ? "true" : "false");
+             "{\"ok\":true,\"level\":%d,\"charging\":%s,\"net\":\"%s\"}",
+             (int)phoneBatt, phoneCharging ? "true" : "false", phoneNet);
     web.send(200, "application/json", out);
   });
 
@@ -4625,6 +4677,9 @@ static void setupWeb() {
     doc["battery_source"]   = battSource();
     doc["battery_age_s"]    = (hwBatt >= 0 ? hwBattAt : phoneBattAt) ?
                                 (millis() - (hwBatt >= 0 ? hwBattAt : phoneBattAt)) / 1000 : 0;
+    doc["hp_net"]           = phoneNet;      // wifi | data | off
+    doc["hp_net_age_s"]     = phoneNetAt ? (millis() - phoneNetAt) / 1000 : 0;
+    doc["hp_unread"]        = unreadCount;
 
     doc["spotify_configured"] = spotifyConfigured();
     doc["spotify_playing"]    = spPlaying;
@@ -4716,6 +4771,8 @@ void setup() {
       phoneCharging = nvsGet("battchg", 0) != 0;
       phoneBattAt   = 0;
     }
+    String n = prefs.getString("phonnet", "");
+    if (n.length()) snprintf(phoneNet, sizeof(phoneNet), "%s", n.c_str());
   }
 
   // Token Telegram dari web (kalau belum ada, pakai nilai di config.h).
