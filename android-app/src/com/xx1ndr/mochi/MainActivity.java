@@ -10,6 +10,10 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -27,11 +31,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -56,8 +62,10 @@ import java.util.regex.Pattern;
 /**
  * Mochi Dasai - app native (tanpa WebView).
  * Bicara langsung ke API ESP32: /api/status, /next, /feed, /mood, /clear,
- * /find, /goto, /battery, /location, /notify.
+ * /menu, /find, /goto, /battery, /location, /notify.
  * Tab: Beranda, Notif, Navigasi, Monitor.
+ *
+ * Gaya Pixel OS / Material You: kartu membulat, navbar melayang, aksen dinamis.
  */
 public class MainActivity extends Activity {
   private static final String PREFS = "mochi";
@@ -71,12 +79,19 @@ public class MainActivity extends Activity {
   private static final int REQ_LOC = 10;
 
   // Palet gelap ala Pixel OS / Material You.
-  private static final int BG      = 0xFF101114;
-  private static final int SURFACE = 0xFF17181B;
-  private static final int CHIP    = 0xFF23252B;
+  private static final int BG      = 0xFF0E0F12;
+  private static final int SURFACE = 0xFF17181C;
+  private static final int SURFACE2= 0xFF202227;
+  private static final int CHIP    = 0xFF26282E;
   private static final int ACCENT  = 0xFF3DDC97;
-  private static final int TEXT    = 0xFFE3E3E3;
+  private static final int TEXT    = 0xFFE6E8EC;
   private static final int MUTED   = 0xFF9AA0A6;
+
+  private static final String[] TAB_LABEL = {"Beranda", "Notif", "Navigasi", "Monitor"};
+  private static final String[] SCREEN_NAME = {"Wajah", "Jam", "Navigasi", "Cuaca",
+      "Notif", "Spotify", "Lirik", "Sistem", "Monitor HP", "Menu", "Ubah mood", "Makan"};
+  private static final String[] SCREEN_KEY = {"wajah", "jam", "navigasi", "cuaca",
+      "notif", "spotify", "lirik", "sistem", "monitor hp", "menu", "ubah mood", "makan"};
 
   private int accent = ACCENT;
   private String baseUrl = DEFAULTS[0];
@@ -84,12 +99,14 @@ public class MainActivity extends Activity {
   // Navigasi tab.
   private FrameLayout pages;
   private final LinearLayout[] pageViews = new LinearLayout[4];
+  private final LinearLayout[] tabItems = new LinearLayout[4];
   private final TextView[] tabViews = new TextView[4];
+  private final IconView[] tabIcons = new IconView[4];
   private int tab = 0;
 
   // Beranda.
   private TextView statusLine;
-  private TextView clockTv, moodTv, weatherTv, dateTv;
+  private TextView clockTv, moodTv, screenTv, dateTv, weatherTv;
   private TextView battVal, battCap, netVal, netCap, notifVal, notifCap, spotifyVal, spotifyCap;
 
   // Notif.
@@ -145,36 +162,43 @@ public class MainActivity extends Activity {
     String savedUrl = sp.getString(KEY_URL, null);
     if (savedUrl != null && savedUrl.trim().length() > 0) baseUrl = normalize(savedUrl);
 
-    LinearLayout root = new LinearLayout(this);
-    root.setOrientation(LinearLayout.VERTICAL);
+    FrameLayout root = new FrameLayout(this);
     root.setBackgroundColor(BG);
+    root.setClipChildren(false);
+
+    LinearLayout main = new LinearLayout(this);
+    main.setOrientation(LinearLayout.VERTICAL);
+    root.addView(main, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
     // Header.
     LinearLayout header = new LinearLayout(this);
     header.setOrientation(LinearLayout.VERTICAL);
-    header.setPadding(dp(20), dp(14), dp(20), dp(4));
+    header.setPadding(dp(22), dp(18), dp(22), dp(6));
 
-    TextView title = new TextView(this);
-    title.setText("Mochi Dasai");
-    title.setTextSize(26);
-    title.setTextColor(TEXT);
+    LinearLayout titleRow = new LinearLayout(this);
+    titleRow.setOrientation(LinearLayout.HORIZONTAL);
+    titleRow.setGravity(Gravity.BOTTOM);
+    TextView title = text("Mochi", 30, TEXT);
+    title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     title.setLetterSpacing(0.01f);
-    title.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-    header.addView(title);
+    titleRow.addView(title);
+    TextView title2 = text(" Dasai", 30, accent);
+    title2.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    title2.setLetterSpacing(0.01f);
+    titleRow.addView(title2);
+    header.addView(titleRow);
 
-    statusLine = new TextView(this);
-    statusLine.setTextSize(12);
-    statusLine.setTextColor(MUTED);
+    statusLine = text("â— menyambung ke " + baseUrl, 12, MUTED);
     statusLine.setSingleLine(true);
-    statusLine.setEllipsize(android.text.TextUtils.TruncateAt.END);
-    statusLine.setPadding(0, dp(2), 0, 0);
-    statusLine.setText("menyambung ke " + baseUrl);
+    statusLine.setEllipsize(TextUtils.TruncateAt.END);
+    statusLine.setPadding(0, dp(3), 0, 0);
     header.addView(statusLine);
-    root.addView(header, new LinearLayout.LayoutParams(
+    main.addView(header, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
     pages = new FrameLayout(this);
-    root.addView(pages, new LinearLayout.LayoutParams(
+    main.addView(pages, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
     pageViews[0] = buildHomePage();
@@ -187,30 +211,8 @@ public class MainActivity extends Activity {
           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    // Bottom navigation.
-    LinearLayout nav = new LinearLayout(this);
-    nav.setOrientation(LinearLayout.HORIZONTAL);
-    nav.setBackgroundColor(SURFACE);
-    nav.setPadding(dp(8), dp(6), dp(8), dp(6));
-    String[] labels = {"Beranda", "Notif", "Navigasi", "Monitor"};
-    for (int i = 0; i < labels.length; ++i) {
-      final int idx = i;
-      TextView t = new TextView(this);
-      t.setText(labels[i]);
-      t.setTextSize(12);
-      t.setGravity(Gravity.CENTER);
-      t.setPadding(0, dp(9), 0, dp(9));
-      t.setClickable(true);
-      t.setFocusable(true);
-      t.setOnClickListener(new View.OnClickListener() {
-        @Override public void onClick(View v) { selectTab(idx); }
-      });
-      tabViews[i] = t;
-      nav.addView(t, new LinearLayout.LayoutParams(0,
-          ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-    }
-    root.addView(nav, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    // Bottom navigation melayang.
+    buildFloatingNav(root);
 
     setContentView(root);
     selectTab(0);
@@ -219,20 +221,67 @@ public class MainActivity extends Activity {
     startBattery();
   }
 
+  /** Navbar melayang: pil membulat + ikon vektor, menempel di bawah dengan margin. */
+  private void buildFloatingNav(FrameLayout root) {
+    final LinearLayout nav = new LinearLayout(this);
+    nav.setOrientation(LinearLayout.HORIZONTAL);
+    GradientDrawable navBg = rounded(SURFACE2, 30);
+    navBg.setStroke(dp(1), withAlpha(0xFFFFFF, 0x16));
+    nav.setBackground(navBg);
+    nav.setPadding(dp(8), dp(8), dp(8), dp(8));
+    nav.setElevation(dp(14));
+
+    for (int i = 0; i < TAB_LABEL.length; ++i) {
+      final int idx = i;
+      LinearLayout item = new LinearLayout(this);
+      item.setOrientation(LinearLayout.VERTICAL);
+      item.setGravity(Gravity.CENTER);
+      item.setPadding(dp(4), dp(9), dp(4), dp(7));
+      item.setClickable(true);
+      item.setFocusable(true);
+
+      IconView ic = new IconView(this, i);
+      item.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+      TextView lbl = text(TAB_LABEL[i], 10, MUTED);
+      lbl.setGravity(Gravity.CENTER);
+      lbl.setPadding(0, dp(4), 0, 0);
+      item.addView(lbl);
+
+      item.setOnClickListener(new View.OnClickListener() {
+        @Override public void onClick(View v) { selectTab(idx); }
+      });
+
+      tabItems[i] = item;
+      tabIcons[i] = ic;
+      tabViews[i] = lbl;
+      nav.addView(item, new LinearLayout.LayoutParams(0,
+          ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    }
+
+    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.gravity = Gravity.BOTTOM;
+    lp.leftMargin = dp(14);
+    lp.rightMargin = dp(14);
+    lp.bottomMargin = dp(16);
+    root.addView(nav, lp);
+  }
+
   // ---------- halaman ----------
 
   private LinearLayout scrollPage() {
     ScrollView sc = new ScrollView(this);
+    sc.setVerticalScrollBarEnabled(false);
     LinearLayout box = new LinearLayout(this);
     box.setOrientation(LinearLayout.VERTICAL);
-    box.setPadding(dp(20), dp(8), dp(20), dp(20));
-    sc.addView(box);
-    // dibungkus FrameLayout agar seragam dengan pageViews[]
+    box.setPadding(dp(18), dp(6), dp(18), dp(112)); // ruang untuk navbar melayang
+    sc.addView(box, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     LinearLayout holder = new LinearLayout(this);
     holder.setOrientation(LinearLayout.VERTICAL);
     holder.addView(sc, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    // simpan referensi box lewat tag
     holder.setTag(box);
     return holder;
   }
@@ -242,45 +291,51 @@ public class MainActivity extends Activity {
     LinearLayout box = (LinearLayout) holder.getTag();
 
     // Hero card: jam + mood + cuaca.
-    LinearLayout hero = card(SURFACE, 24, 20);
-    clockTv = new TextView(this);
-    clockTv.setText("--:--");
-    clockTv.setTextSize(46);
-    clockTv.setTextColor(TEXT);
+    LinearLayout hero = new LinearLayout(this);
+    hero.setOrientation(LinearLayout.VERTICAL);
+    hero.setBackground(heroBg());
+    hero.setPadding(dp(22), dp(18), dp(22), dp(18));
+    hero.setElevation(dp(2));
+
+    hero.addView(text("SEKARANG", 11, withAlpha(accent, 0xCC)));
+
+    clockTv = text("--:--", 50, TEXT);
     clockTv.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+    clockTv.setPadding(0, dp(2), 0, 0);
     hero.addView(clockTv);
 
-    dateTv = new TextView(this);
-    dateTv.setTextSize(12);
-    dateTv.setTextColor(MUTED);
-    dateTv.setText("-");
+    dateTv = text("-", 12, MUTED);
     hero.addView(dateTv);
 
-    moodTv = new TextView(this);
-    moodTv.setTextSize(15);
-    moodTv.setTextColor(TEXT);
-    moodTv.setPadding(0, dp(10), 0, 0);
-    moodTv.setText("Suasana: -");
-    hero.addView(moodTv);
+    LinearLayout pills = new LinearLayout(this);
+    pills.setOrientation(LinearLayout.HORIZONTAL);
+    pills.setPadding(0, dp(12), 0, 0);
+    moodTv = pill("Suasana: -");
+    screenTv = pill("Layar: -");
+    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    plp.setMarginEnd(dp(8));
+    pills.addView(moodTv, plp);
+    pills.addView(screenTv);
+    hero.addView(pills);
 
-    weatherTv = new TextView(this);
-    weatherTv.setTextSize(14);
-    weatherTv.setTextColor(MUTED);
-    weatherTv.setText("Cuaca: -");
+    weatherTv = text("Cuaca: -", 14, TEXT);
+    weatherTv.setPadding(dp(2), dp(12), 0, 0);
     hero.addView(weatherTv);
     box.addView(hero);
 
-    // Grid 2x2.
+    // Ringkasan 2x2.
+    box.addView(section("Ringkasan"));
+
     LinearLayout row1 = new LinearLayout(this);
     row1.setOrientation(LinearLayout.HORIZONTAL);
-    row1.setPadding(0, dp(12), 0, 0);
     LinearLayout tBatt = tile("Baterai HP");
     battVal = (TextView) tBatt.getTag();
-    battCap = (TextView) tBatt.getChildAt(((LinearLayout) tBatt).getChildCount() - 1);
+    battCap = (TextView) tBatt.getChildAt(1);
     row1.addView(tBatt, weight());
     LinearLayout tNet = tile("Jaringan HP");
     netVal = (TextView) tNet.getTag();
-    netCap = (TextView) tNet.getChildAt(((LinearLayout) tNet).getChildCount() - 1);
+    netCap = (TextView) tNet.getChildAt(1);
     row1.addView(tNet, weight());
     box.addView(row1);
 
@@ -289,21 +344,16 @@ public class MainActivity extends Activity {
     row2.setPadding(0, dp(12), 0, 0);
     LinearLayout tNotif = tile("Notifikasi");
     notifVal = (TextView) tNotif.getTag();
-    notifCap = (TextView) tNotif.getChildAt(((LinearLayout) tNotif).getChildCount() - 1);
+    notifCap = (TextView) tNotif.getChildAt(1);
     row2.addView(tNotif, weight());
     LinearLayout tSp = tile("Spotify");
     spotifyVal = (TextView) tSp.getTag();
-    spotifyCap = (TextView) tSp.getChildAt(((LinearLayout) tSp).getChildCount() - 1);
+    spotifyCap = (TextView) tSp.getChildAt(1);
     row2.addView(tSp, weight());
     box.addView(row2);
 
     // Aksi cepat.
-    TextView actLabel = new TextView(this);
-    actLabel.setText("Aksi cepat");
-    actLabel.setTextSize(13);
-    actLabel.setTextColor(MUTED);
-    actLabel.setPadding(0, dp(20), 0, dp(8));
-    box.addView(actLabel);
+    box.addView(section("Aksi cepat"));
 
     HorizontalScrollView hs = new HorizontalScrollView(this);
     hs.setHorizontalScrollBarEnabled(false);
@@ -317,13 +367,13 @@ public class MainActivity extends Activity {
       @Override public void onClick(View v) { act("feed"); }
     }));
     chips.addView(chip("Segarkan", new View.OnClickListener() {
-      @Override public void onClick(View v) { act("refresh"); }
+      @Override public void onClick(View v) { refreshStatus(); }
     }));
     chips.addView(chip("Suasana", new View.OnClickListener() {
       @Override public void onClick(View v) { moodDialog(); }
     }));
     chips.addView(chip("Tampilan", new View.OnClickListener() {
-      @Override public void onClick(View v) { nextScreenDialog(); }
+      @Override public void onClick(View v) { screenDialog(); }
     }));
     hs.addView(chips);
     box.addView(hs);
@@ -335,35 +385,25 @@ public class MainActivity extends Activity {
     LinearLayout holder = scrollPage();
     LinearLayout box = (LinearLayout) holder.getTag();
 
-    TextView h = new TextView(this);
-    h.setText("Notifikasi masuk");
-    h.setTextSize(20);
-    h.setTextColor(TEXT);
-    box.addView(h);
+    box.addView(pageTitle("Notifikasi"));
 
-    notifHead = new TextView(this);
-    notifHead.setTextSize(13);
-    notifHead.setTextColor(MUTED);
+    notifHead = text("memuat...", 13, MUTED);
     notifHead.setPadding(0, dp(4), 0, dp(12));
-    notifHead.setText("memuat...");
     box.addView(notifHead);
 
-    notifLast = new TextView(this);
-    notifLast.setTextSize(14);
-    notifLast.setTextColor(TEXT);
+    notifLast = text("Belum ada notifikasi.", 14, TEXT);
     notifLast.setPadding(dp(16), dp(14), dp(16), dp(14));
-    notifLast.setBackground(bg(CHIP, 18));
-    notifLast.setText("Belum ada notifikasi.");
+    notifLast.setBackground(cardBg(18));
     box.addView(notifLast);
 
     LinearLayout tools = new LinearLayout(this);
     tools.setOrientation(LinearLayout.HORIZONTAL);
-    tools.setPadding(0, dp(12), 0, dp(6));
+    tools.setPadding(0, dp(12), 0, dp(8));
     tools.addView(chip("Hapus di mochi", new View.OnClickListener() {
       @Override public void onClick(View v) { act("clear"); clearLocalNotifs(); }
     }));
     tools.addView(chip("Muat ulang", new View.OnClickListener() {
-      @Override public void onClick(View v) { refreshStatus(); }
+      @Override public void onClick(View v) { refreshStatus(); renderRecentNotifs(); }
     }));
     box.addView(tools);
 
@@ -378,27 +418,23 @@ public class MainActivity extends Activity {
     LinearLayout holder = scrollPage();
     LinearLayout box = (LinearLayout) holder.getTag();
 
-    TextView h = new TextView(this);
-    h.setText("Navigasi ke mochi");
-    h.setTextSize(20);
-    h.setTextColor(TEXT);
-    box.addView(h);
+    box.addView(pageTitle("Navigasi"));
 
-    TextView p = new TextView(this);
-    p.setTextSize(13);
-    p.setTextColor(MUTED);
-    p.setText("Cari tempat, lalu kirim rute ke layar mochi. Tombol Google Maps memakai GPS HP.");
-    p.setPadding(0, dp(4), 0, dp(12));
+    TextView p = text("Cari tempat, lalu kirim rute ke layar mochi. Tombol Google Maps "
+        + "memakai GPS HP untuk navigasi turn-by-turn.", 13, MUTED);
+    p.setPadding(0, dp(4), 0, dp(14));
     box.addView(p);
 
     destInput = new EditText(this);
-    destInput.setHint("Nama tempat / alamat");
+    destInput.setHint("Nama tempat / alamat / link Maps");
     destInput.setHintTextColor(MUTED);
     destInput.setTextColor(TEXT);
     destInput.setSingleLine(true);
     destInput.setInputType(InputType.TYPE_CLASS_TEXT);
-    destInput.setBackground(bg(CHIP, 16));
-    destInput.setPadding(dp(16), dp(12), dp(16), dp(12));
+    GradientDrawable inBg = rounded(SURFACE, 16);
+    inBg.setStroke(dp(1), withAlpha(0xFFFFFF, 0x16));
+    destInput.setBackground(inBg);
+    destInput.setPadding(dp(16), dp(13), dp(16), dp(13));
     box.addView(destInput, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -413,23 +449,16 @@ public class MainActivity extends Activity {
     }), weight());
     box.addView(rowA);
 
-    destResult = new TextView(this);
-    destResult.setTextSize(13);
-    destResult.setTextColor(MUTED);
-    destResult.setPadding(0, dp(12), 0, dp(4));
-    destResult.setText("Tujuan belum dipilih.");
+    destResult = text("Tujuan belum dipilih.", 13, MUTED);
+    destResult.setPadding(0, dp(12), 0, dp(6));
     box.addView(destResult);
 
-    navStatus = new TextView(this);
-    navStatus.setTextSize(13);
-    navStatus.setTextColor(TEXT);
+    navStatus = text("Rute: -", 13, TEXT);
     navStatus.setPadding(dp(16), dp(12), dp(16), dp(12));
-    navStatus.setBackground(bg(CHIP, 16));
-    navStatus.setText("Rute: -");
+    navStatus.setBackground(cardBg(16));
     box.addView(navStatus);
 
-    // Navigasi turn-by-turn di HP lewat Google Maps (GPS HP).
-    TextView gmaps = button("Navigasi GPS · Google Maps", new View.OnClickListener() {
+    TextView gmaps = button("Navigasi GPS Â· Google Maps", new View.OnClickListener() {
       @Override public void onClick(View v) { startGoogleNavigation(); }
     });
     LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
@@ -455,19 +484,12 @@ public class MainActivity extends Activity {
     LinearLayout holder = scrollPage();
     LinearLayout box = (LinearLayout) holder.getTag();
 
-    TextView h = new TextView(this);
-    h.setText("Monitor HP");
-    h.setTextSize(20);
-    h.setTextColor(TEXT);
-    box.addView(h);
+    box.addView(pageTitle("Monitor HP"));
 
-    monInfo = new TextView(this);
-    monInfo.setTextSize(14);
-    monInfo.setTextColor(TEXT);
-    monInfo.setLineSpacing(dp(3), 1f);
-    monInfo.setPadding(dp(16), dp(14), dp(16), dp(14));
-    monInfo.setBackground(bg(CHIP, 18));
-    monInfo.setText("Baterai: -\nJaringan: -\nAkses notifikasi: -");
+    monInfo = text("Baterai: -\nJaringan: -\nAkses notifikasi: -", 14, TEXT);
+    monInfo.setLineSpacing(dp(4), 1f);
+    monInfo.setPadding(dp(16), dp(16), dp(16), dp(16));
+    monInfo.setBackground(cardBg(18));
     LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     mlp.topMargin = dp(12);
@@ -477,23 +499,23 @@ public class MainActivity extends Activity {
     monToggle.setText("Teruskan notifikasi ke mochi");
     monToggle.setTextColor(TEXT);
     monToggle.setTextSize(14);
-    monToggle.setPadding(0, dp(12), 0, 0);
+    monToggle.setPadding(0, dp(14), 0, 0);
+    if (Build.VERSION.SDK_INT >= 21) {
+      monToggle.setButtonTintList(ColorStateList.valueOf(accent));
+    }
     monToggle.setChecked(getSharedPreferences(PREFS, MODE_PRIVATE)
         .getBoolean("notif_on", true));
-    monToggle.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-      @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+    monToggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+      @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean("notif_on", checked).apply();
       }
     });
     box.addView(monToggle);
 
-    TextView hint = new TextView(this);
-    hint.setTextSize(12);
-    hint.setTextColor(MUTED);
-    hint.setPadding(0, dp(6), 0, dp(12));
-    hint.setText("Notifikasi WhatsApp/Telegram/aplikasi lain diteruskan otomatis setelah "
-        + "izin diberikan. Hanya notifikasi baru yang dikirim.");
+    TextView hint = text("Notifikasi WhatsApp/Telegram/aplikasi lain diteruskan otomatis "
+        + "setelah izin diberikan. Hanya notifikasi baru yang dikirim.", 12, MUTED);
+    hint.setPadding(0, dp(8), 0, dp(14));
     box.addView(hint);
 
     LinearLayout row = new LinearLayout(this);
@@ -517,11 +539,8 @@ public class MainActivity extends Activity {
     }), weight());
     box.addView(row2);
 
-    TextView ver = new TextView(this);
-    ver.setTextSize(11);
-    ver.setTextColor(MUTED);
-    ver.setPadding(0, dp(18), 0, 0);
-    ver.setText("Mochi Dasai native · ESP32-C3");
+    TextView ver = text("Mochi Dasai Â· native Â· ESP32-C3", 11, MUTED);
+    ver.setPadding(0, dp(20), 0, 0);
     box.addView(ver);
 
     return holder;
@@ -529,31 +548,59 @@ public class MainActivity extends Activity {
 
   // ---------- komponen ----------
 
-  private LinearLayout card(int color, int radius, int pad) {
-    LinearLayout c = new LinearLayout(this);
-    c.setOrientation(LinearLayout.VERTICAL);
-    c.setBackground(bg(color, radius));
-    c.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
-    return c;
+  private TextView text(String s, float size, int color) {
+    TextView t = new TextView(this);
+    t.setText(s);
+    t.setTextSize(size);
+    t.setTextColor(color);
+    return t;
+  }
+
+  private TextView pageTitle(String s) {
+    TextView t = text(s, 22, TEXT);
+    t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    return t;
+  }
+
+  private TextView section(String s) {
+    TextView t = text(s, 13, MUTED);
+    t.setPadding(0, dp(20), 0, dp(10));
+    return t;
+  }
+
+  private TextView pill(String s) {
+    TextView t = text(s, 12, withAlpha(accent, 0xFF));
+    t.setBackground(rounded(withAlpha(accent, 0x1F), 14));
+    t.setPadding(dp(12), dp(6), dp(12), dp(6));
+    return t;
+  }
+
+  private GradientDrawable cardBg(int radiusDp) {
+    GradientDrawable g = rounded(SURFACE, radiusDp);
+    g.setStroke(dp(1), withAlpha(0xFFFFFF, 0x10));
+    return g;
+  }
+
+  private GradientDrawable heroBg() {
+    GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        new int[]{mix(SURFACE, accent, 0.18f), SURFACE});
+    g.setCornerRadius(dp(26));
+    g.setStroke(dp(1), withAlpha(accent, 0x2A));
+    return g;
   }
 
   private LinearLayout tile(String caption) {
     LinearLayout t = new LinearLayout(this);
     t.setOrientation(LinearLayout.VERTICAL);
-    t.setBackground(bg(CHIP, 18));
+    t.setBackground(cardBg(20));
     t.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-    TextView v = new TextView(this);
-    v.setTextSize(22);
-    v.setTextColor(TEXT);
+    TextView v = text("-", 21, TEXT);
     v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-    v.setText("-");
     t.addView(v);
 
-    TextView c = new TextView(this);
-    c.setTextSize(11);
-    c.setTextColor(MUTED);
-    c.setText(caption);
+    TextView c = text(caption, 11, MUTED);
+    c.setPadding(0, dp(2), 0, 0);
     t.addView(c);
 
     t.setTag(v);
@@ -561,10 +608,7 @@ public class MainActivity extends Activity {
   }
 
   private TextView chip(String label, View.OnClickListener l) {
-    TextView t = new TextView(this);
-    t.setText(label);
-    t.setTextSize(13);
-    t.setTextColor(accent);
+    TextView t = text(label, 13, accent);
     t.setGravity(Gravity.CENTER);
     t.setPadding(dp(16), dp(9), dp(16), dp(9));
     t.setBackground(new RippleDrawable(
@@ -580,12 +624,10 @@ public class MainActivity extends Activity {
   }
 
   private TextView button(String label, View.OnClickListener l) {
-    TextView t = new TextView(this);
-    t.setText(label);
-    t.setTextSize(13);
-    t.setTextColor(BG);
+    TextView t = text(label, 13, BG);
     t.setGravity(Gravity.CENTER);
     t.setPadding(dp(10), dp(13), dp(10), dp(13));
+    t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     t.setBackground(new RippleDrawable(
         ColorStateList.valueOf(0x33FFFFFF), rounded(accent, 16), null));
     t.setClickable(true);
@@ -605,10 +647,6 @@ public class MainActivity extends Activity {
     return g;
   }
 
-  private GradientDrawable bg(int color, int radiusDp) {
-    return rounded(color, radiusDp);
-  }
-
   private LinearLayout.LayoutParams weight() {
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -620,13 +658,31 @@ public class MainActivity extends Activity {
     return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
   }
 
+  private static int withAlpha(int color, int alpha) {
+    return (alpha << 24) | (color & 0x00FFFFFF);
+  }
+
+  private static int mix(int a, int b, float t) {
+    int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+    int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+    int r = (int) (ar + (br - ar) * t);
+    int g = (int) (ag + (bg - ag) * t);
+    int bl = (int) (ab + (bb - ab) * t);
+    return 0xFF000000 | (r << 16) | (g << 8) | bl;
+  }
+
   private void selectTab(int idx) {
+    if (idx < 0 || idx >= 4) idx = 0;
     tab = idx;
     for (int i = 0; i < 4; ++i) {
       pageViews[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
       boolean on = i == idx;
-      tabViews[i].setTextColor(on ? BG : MUTED);
-      tabViews[i].setBackground(on ? bg(accent, 20) : null);
+      if (tabItems[i] != null) {
+        tabItems[i].setBackground(on
+            ? rounded(withAlpha(accent, 0x26), 22) : null);
+      }
+      if (tabIcons[i] != null) tabIcons[i].setColor(on ? accent : MUTED);
+      if (tabViews[i] != null) tabViews[i].setTextColor(on ? accent : MUTED);
     }
     if (idx == 1) renderRecentNotifs();
     if (idx == 3) updateMonitor();
@@ -638,10 +694,10 @@ public class MainActivity extends Activity {
     apiGet("api/status", new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
         if (!ok || o == null) {
-          statusLine.setText("tidak tersambung · " + baseUrl);
+          statusLine.setText("â— tidak tersambung Â· " + baseUrl);
           return;
         }
-        statusLine.setText("tersambung · " + baseUrl);
+        statusLine.setText("â— tersambung Â· " + baseUrl);
         applyStatus(o);
       }
     });
@@ -659,13 +715,15 @@ public class MainActivity extends Activity {
     }
 
     String mood = s.optString("mood", "-");
-    moodTv.setText("Suasana: " + (mood.length() > 0 ? mood : "-")
-        + "  ·  layar: " + s.optString("screen", "-"));
+    moodTv.setText("Suasana: " + (mood.length() > 0 ? mood : "-"));
+    String scr = s.optString("screen", "-");
+    screenTv.setText("Layar: " + (scr.length() > 0 ? scr : "-"));
 
     JSONObject wx = s.optJSONObject("weather");
     if (wx != null && wx.optBoolean("valid", false)) {
-      weatherTv.setText(wx.optString("text", "-") + "  "
-          + wx.optDouble("temp", 0) + "°C  ·  " + wx.optInt("rh", 0) + "%");
+      weatherTv.setText(wx.optString("text", "-") + "  Â·  "
+          + String.format(Locale.US, "%.0f", wx.optDouble("temp", 0)) + "Â°C  Â·  "
+          + wx.optInt("rh", 0) + "%");
     } else {
       weatherTv.setText("Cuaca: belum ada data");
     }
@@ -690,7 +748,7 @@ public class MainActivity extends Activity {
     spotifyVal.setText(!spTitle.equals("") ? spTitle : (spOn ? "playing" : "-"));
     spotifyCap.setText(spTitle.equals("") ? "Spotify" : s.optString("spotify_artist", ""));
 
-    notifHead.setText(unread + " belum dibaca · " + s.optInt("messages", 0)
+    notifHead.setText(unread + " belum dibaca Â· " + s.optInt("messages", 0)
         + " pesan tersimpan");
     String lastFrom = s.optString("last_from", "");
     String lastText = s.optString("last_text", "");
@@ -701,8 +759,8 @@ public class MainActivity extends Activity {
 
     boolean routeActive = s.optBoolean("route_active", false);
     if (routeActive) {
-      navStatus.setText("Rute aktif · total " + fmtDist(s.optDouble("route_total", 0))
-          + " · belok " + s.optDouble("nav_dist", 0) + " m");
+      navStatus.setText("Rute aktif Â· total " + fmtDist(s.optDouble("route_total", 0))
+          + " Â· belok " + s.optDouble("nav_dist", 0) + " m");
     } else {
       navStatus.setText("Rute: tidak aktif");
     }
@@ -756,29 +814,68 @@ public class MainActivity extends Activity {
         .show();
   }
 
-  private void nextScreenDialog() {
-    final String[] names = {"Wajah", "Jam", "Navigasi", "Cuaca", "Notif", "Spotify",
-        "Lirik", "Sistem", "Monitor HP", "Menu", "Ubah mood", "Makan"};
-    // Kirim /next berkali-kali hingga sampai layar yang dipilih.
+  private void screenDialog() {
     new AlertDialog.Builder(this)
         .setTitle("Pilih layar OLED")
-        .setItems(names, new DialogInterface.OnClickListener() {
+        .setItems(SCREEN_NAME, new DialogInterface.OnClickListener() {
           @Override public void onClick(DialogInterface d, int which) {
-            goToScreen(which, 0);
+            setScreen(which);
           }
         })
         .show();
   }
 
+  /**
+   * Pindah layar OLED dengan andal.
+   * /next hanya memutar layar 0..8, jadi Menu / Ubah mood / Makan dan Wajah
+   * diarahkan ke endpoint khusus supaya tidak nyasar ke layar lain.
+   */
+  private void setScreen(int target) {
+    if (target == 0) {            // Wajah
+      quietScreen("menu?close=1", SCREEN_NAME[0]);
+    } else if (target == 9) {     // Menu
+      quietScreen("menu?open=1", SCREEN_NAME[9]);
+    } else if (target == 10) {    // Ubah mood
+      quietScreen("menu?pick=mood", SCREEN_NAME[10]);
+    } else if (target == 11) {    // Makan
+      quietScreen("feed", SCREEN_NAME[11]);
+    } else {
+      statusLine.setText("â— mengubah layar ke " + SCREEN_NAME[target] + "...");
+      goToScreen(target, 0);
+    }
+  }
+
+  private void quietScreen(String path, final String label) {
+    apiGet(path, new ApiCb() {
+      @Override public void done(boolean ok, JSONObject o, String raw) {
+        Toast.makeText(MainActivity.this,
+            ok ? ("Layar: " + label) : "gagal mengubah layar",
+            Toast.LENGTH_SHORT).show();
+        refreshStatus();
+      }
+    });
+  }
+
   private void goToScreen(final int target, final int guard) {
-    if (guard > 12) return;
+    if (guard > 16) {
+      Toast.makeText(this, "Layar tidak berubah", Toast.LENGTH_SHORT).show();
+      refreshStatus();
+      return;
+    }
     apiGet("api/status", new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
-        if (!ok || o == null) return;
+        if (!ok || o == null) {
+          Toast.makeText(MainActivity.this, "gagal: tidak tersambung",
+              Toast.LENGTH_SHORT).show();
+          return;
+        }
         String scr = o.optString("screen", "");
-        String want = new String[]{"wajah", "jam", "navigasi", "cuaca", "notif",
-            "spotify", "lirik", "sistem", "monitor hp", "menu", "ubah mood", "makan"}[target];
-        if (scr.equals(want)) return;
+        if (scr.equals(SCREEN_KEY[target])) {
+          Toast.makeText(MainActivity.this, "Layar: " + SCREEN_NAME[target],
+              Toast.LENGTH_SHORT).show();
+          refreshStatus();
+          return;
+        }
         apiGet("next", new ApiCb() {
           @Override public void done(boolean ok2, JSONObject o2, String r2) {
             goToScreen(target, guard + 1);
@@ -794,7 +891,6 @@ public class MainActivity extends Activity {
       destResult.setText("Ketik nama tempat atau tempel link Google Maps.");
       return;
     }
-    // Kalau yang ditempel link/belasan Google Maps, ambil koordinatnya langsung.
     double[] ll = extractLatLng(q);
     if (ll != null) {
       foundLat = ll[0];
@@ -809,7 +905,7 @@ public class MainActivity extends Activity {
     apiGet("find?q=" + enc(q), new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
         if (!ok || o == null) {
-          destResult.setText("gagal mencari · tidak tersambung");
+          destResult.setText("gagal mencari Â· tidak tersambung");
           return;
         }
         if (o.optBoolean("ok", false)) {
@@ -850,47 +946,80 @@ public class MainActivity extends Activity {
     return null;
   }
 
-  /** Buka navigasi GPS turn-by-turn Google Maps ke tujuan (atau ke lokasi HP). */
+  /**
+   * Buka navigasi GPS turn-by-turn Google Maps ke tujuan (atau ke lokasi HP).
+   * Koma pada koordinat TIDAK boleh di-URL-encode (%2C), karena Google Maps
+   * memakai format "q=lat,lng". Spasi diganti '+' sesuai dokumentasi.
+   */
   private void startGoogleNavigation() {
+    String typed = destInput.getText().toString().trim();
+
+    // Kalau yang ditempel link Maps tapi belum tekan "Cari", ekstrak koordinat.
+    if ((Double.isNaN(foundLat) || Double.isNaN(foundLon)) && typed.length() > 0) {
+      double[] ll = extractLatLng(typed);
+      if (ll != null) {
+        foundLat = ll[0];
+        foundLon = ll[1];
+        foundName = "Lokasi Google Maps";
+      }
+    }
+
     String q;
     if (!Double.isNaN(foundLat) && !Double.isNaN(foundLon)) {
       q = foundLat + "," + foundLon;
+    } else if (typed.length() > 0) {
+      q = typed;
     } else {
-      String typed = destInput.getText().toString().trim();
-      if (typed.length() > 0) {
-        q = typed;
-      } else {
-        Location l = lastLocation();
-        if (l == null) {
-          Toast.makeText(this, "Ketik tujuan atau tempel link Google Maps dulu",
-              Toast.LENGTH_LONG).show();
-          return;
-        }
-        q = l.getLatitude() + "," + l.getLongitude();
+      Location l = lastLocation();
+      if (l == null) {
+        Toast.makeText(this, "Ketik tujuan atau tempel link Google Maps dulu",
+            Toast.LENGTH_LONG).show();
+        return;
       }
+      q = l.getLatitude() + "," + l.getLongitude();
     }
+
+    String qq = mapsQ(q);
     // 1) Intent navigasi resmi Google Maps (turn-by-turn).
+    if (tryStart("google.navigation:q=" + qq + "&mode=d",
+        "com.google.android.apps.maps")) return;
+    // 2) Tanpa package (mis. Maps Go / nama paket beda).
+    if (tryStart("google.navigation:q=" + qq + "&mode=d", null)) return;
+    // 3) Google Maps directions (app atau browser).
+    if (tryStart("https://www.google.com/maps/dir/?api=1&destination="
+        + qq + "&travelmode=driving", null)) return;
+    // 4) Fallback terakhir: geo:.
+    if (tryStart("geo:0,0?q=" + qq, null)) return;
+
+    Toast.makeText(this, "Google Maps tidak tersedia di HP ini",
+        Toast.LENGTH_LONG).show();
+  }
+
+  /** Coba buka URI, kembalikan true kalau ada aplikasi yang menerimanya. */
+  private boolean tryStart(String uri, String pkg) {
     try {
-      Intent i = new Intent(Intent.ACTION_VIEW,
-          Uri.parse("google.navigation:q=" + enc(q) + "&mode=d"));
-      i.setPackage("com.google.android.apps.maps");
+      Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+      if (pkg != null) i.setPackage(pkg);
       startActivity(i);
-      return;
-    } catch (Exception ignored) {
-    }
-    // 2) Fallback: buka aplikasi Maps umum.
-    try {
-      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + enc(q))));
-      return;
-    } catch (Exception ignored) {
-    }
-    // 3) Fallback terakhir: Google Maps di browser.
-    try {
-      startActivity(new Intent(Intent.ACTION_VIEW,
-          Uri.parse("https://www.google.com/maps/dir/?api=1&destination=" + enc(q))));
+      return true;
     } catch (Exception e) {
-      Toast.makeText(this, "Google Maps tidak tersedia", Toast.LENGTH_SHORT).show();
+      return false;
     }
+  }
+
+  /**
+   * Encode untuk parameter q Google Maps: koma dibiarkan, spasi jadi '+'.
+   * (URLEncoder.encode mengubah koma jadi %2C sehingga rute gagal dibaca.)
+   */
+  private static String mapsQ(String s) {
+    if (s == null) return "";
+    String e;
+    try {
+      e = Uri.encode(s, ",-_.~");
+    } catch (Exception ex) {
+      e = Uri.encode(s);
+    }
+    return e.replace("%20", "+");
   }
 
   private void doGoto() {
@@ -902,7 +1031,7 @@ public class MainActivity extends Activity {
     apiGet("goto?lat=" + foundLat + "&lon=" + foundLon, new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
         if (!ok || o == null) {
-          navStatus.setText("gagal · tidak tersambung");
+          navStatus.setText("gagal Â· tidak tersambung");
           return;
         }
         navStatus.setText(o.optBoolean("ok", false)
@@ -914,19 +1043,21 @@ public class MainActivity extends Activity {
   }
 
   private void openMapsApp() {
-    try {
-      String uri;
-      if (!Double.isNaN(foundLat) && !Double.isNaN(foundLon)) {
-        uri = "geo:" + foundLat + "," + foundLon + "?q=" + foundLat + "," + foundLon
-            + "(" + enc(foundName.length() > 0 ? foundName : "Tujuan") + ")";
+    String uri;
+    if (!Double.isNaN(foundLat) && !Double.isNaN(foundLon)) {
+      String ll = foundLat + "," + foundLon;
+      String label = Uri.encode(foundName.length() > 0 ? foundName : "Tujuan");
+      uri = "geo:" + ll + "?q=" + ll + "(" + label + ")";
+    } else {
+      Location l = lastLocation();
+      if (l != null) {
+        String ll = l.getLatitude() + "," + l.getLongitude();
+        uri = "geo:" + ll + "?q=" + ll;
       } else {
-        Location l = lastLocation();
-        if (l != null) uri = "geo:" + l.getLatitude() + "," + l.getLongitude()
-            + "?q=" + l.getLatitude() + "," + l.getLongitude();
-        else uri = "geo:0,0?q=" + enc(destInput.getText().toString().trim());
+        uri = "geo:0,0?q=" + mapsQ(destInput.getText().toString().trim());
       }
-      startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)));
-    } catch (Exception e) {
+    }
+    if (!tryStart(uri, null)) {
       Toast.makeText(this, "Google Maps tidak tersedia", Toast.LENGTH_SHORT).show();
     }
   }
@@ -1083,7 +1214,7 @@ public class MainActivity extends Activity {
     }
 
     locationDone = false;
-    statusLine.setText("mengambil lokasi HP...");
+    statusLine.setText("â— mengambil lokasi HP...");
     LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
     Location best = lastLocation();
 
@@ -1119,7 +1250,7 @@ public class MainActivity extends Activity {
     if (!asked) {
       if (best != null) postLocation(best);
       else {
-        statusLine.setText("GPS mati · aktifkan Lokasi HP");
+        statusLine.setText("â— GPS mati Â· aktifkan Lokasi HP");
         Toast.makeText(this, "Aktifkan Lokasi/GPS di HP", Toast.LENGTH_LONG).show();
       }
     }
@@ -1143,12 +1274,12 @@ public class MainActivity extends Activity {
         ui.post(new Runnable() {
           @Override public void run() {
             if (fcode == 200) {
-              statusLine.setText("lokasi HP terkirim: "
+              statusLine.setText("â— lokasi HP terkirim: "
                   + String.format(Locale.US, "%.5f, %.5f", l.getLatitude(), l.getLongitude()));
               Toast.makeText(MainActivity.this, "Lokasi HP dikirim ke mochi",
                   Toast.LENGTH_SHORT).show();
             } else {
-              statusLine.setText("gagal kirim lokasi");
+              statusLine.setText("â— gagal kirim lokasi");
             }
           }
         });
@@ -1183,10 +1314,7 @@ public class MainActivity extends Activity {
     notifList.removeAllViews();
     String data = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_RECENT, "");
     if (data == null || data.trim().length() == 0) {
-      TextView e = new TextView(this);
-      e.setText("Belum ada notifikasi diteruskan dari HP ini.");
-      e.setTextSize(13);
-      e.setTextColor(MUTED);
+      TextView e = text("Belum ada notifikasi diteruskan dari HP ini.", 13, MUTED);
       e.setPadding(0, dp(8), 0, 0);
       notifList.addView(e);
       return;
@@ -1198,19 +1326,15 @@ public class MainActivity extends Activity {
       if (f.length < 3) continue;
       LinearLayout row = new LinearLayout(this);
       row.setOrientation(LinearLayout.VERTICAL);
-      row.setBackground(bg(CHIP, 14));
+      row.setBackground(cardBg(14));
       row.setPadding(dp(14), dp(10), dp(14), dp(10));
 
-      TextView head = new TextView(this);
-      head.setTextSize(12);
-      head.setTextColor(accent);
-      head.setText(f[0] + " · " + f[1]);
+      TextView head = text(f[0] + " Â· " + f[1], 12, accent);
+      head.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
       row.addView(head);
 
-      TextView body = new TextView(this);
-      body.setTextSize(13);
-      body.setTextColor(TEXT);
-      body.setText(f[2]);
+      TextView body = text(f[2], 13, TEXT);
+      body.setPadding(0, dp(3), 0, 0);
       row.addView(body);
 
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1245,7 +1369,7 @@ public class MainActivity extends Activity {
             baseUrl = normalize(et.getText().toString());
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString(KEY_URL, baseUrl).apply();
-            statusLine.setText("menyambung ke " + baseUrl);
+            statusLine.setText("â— menyambung ke " + baseUrl);
             refreshStatus();
           }
         })
@@ -1254,7 +1378,7 @@ public class MainActivity extends Activity {
             baseUrl = DEFAULTS[2];
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString(KEY_URL, baseUrl).apply();
-            statusLine.setText("menyambung ke " + baseUrl);
+            statusLine.setText("â— menyambung ke " + baseUrl);
             refreshStatus();
           }
         })
@@ -1284,6 +1408,73 @@ public class MainActivity extends Activity {
       catch (Exception ignored) { }
     }
     return ACCENT;
+  }
+
+  // ---------- ikon vektor navbar ----------
+
+  /** Ikon garis sederhana untuk navbar (tanpa resource drawable). */
+  private static final class IconView extends View {
+    private static final int HOME = 0, BELL = 1, NAV = 2, PHONE = 3;
+    private final int type;
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private int color = 0xFF9AA0A6;
+
+    IconView(Context c, int type) {
+      super(c);
+      this.type = type;
+      paint.setStyle(Paint.Style.STROKE);
+      paint.setStrokeCap(Paint.Cap.ROUND);
+      paint.setStrokeJoin(Paint.Join.ROUND);
+      paint.setStrokeWidth(2f);
+    }
+
+    void setColor(int c) {
+      color = c;
+      invalidate();
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+      float w = getWidth(), h = getHeight();
+      if (w <= 0 || h <= 0) return;
+      canvas.save();
+      canvas.scale(w / 24f, h / 24f);
+      paint.setColor(color);
+      path.reset();
+      switch (type) {
+        case HOME:
+          path.moveTo(4, 11); path.lineTo(12, 4); path.lineTo(20, 11);
+          path.moveTo(6, 9.5f); path.lineTo(6, 20); path.lineTo(18, 20); path.lineTo(18, 9.5f);
+          path.moveTo(10, 20); path.lineTo(10, 15); path.lineTo(14, 15); path.lineTo(14, 20);
+          canvas.drawPath(path, paint);
+          break;
+        case BELL:
+          path.moveTo(5, 17); path.lineTo(19, 17);
+          path.moveTo(7, 17); path.lineTo(7, 11);
+          path.cubicTo(7, 7.7f, 9.2f, 6, 12, 6);
+          path.cubicTo(14.8f, 6, 17, 7.7f, 17, 11);
+          path.lineTo(17, 17);
+          path.moveTo(12, 4); path.lineTo(12, 6);
+          canvas.drawPath(path, paint);
+          path.reset();
+          path.moveTo(10.5f, 19.4f);
+          path.quadTo(12, 21, 13.5f, 19.4f);
+          canvas.drawPath(path, paint);
+          break;
+        case NAV:
+          path.moveTo(4, 11); path.lineTo(20, 4); path.lineTo(14, 20);
+          path.lineTo(11.5f, 13.5f); path.close();
+          canvas.drawPath(path, paint);
+          break;
+        case PHONE:
+        default:
+          canvas.drawRoundRect(new RectF(7, 3, 17, 21), 2, 2, paint);
+          path.moveTo(10.5f, 17.5f); path.lineTo(13.5f, 17.5f);
+          canvas.drawPath(path, paint);
+          break;
+      }
+      canvas.restore();
+    }
   }
 
   // ---------- lifecycle ----------

@@ -61,21 +61,36 @@ Di tab **Navigasi**:
   **Kirim ke mochi** (`/goto`) untuk rute OSRM + panah kompas di OLED.
 - **Navigasi GPS · Google Maps** membuka aplikasi Google Maps dengan
   navigasi turn-by-turn (`google.navigation:q=<lat>,<lon>&mode=d`), memakai
-  GPS HP. Fallback ke `geo:` lalu Google Maps web bila app tidak ada.
+  GPS HP. Penting: **koma koordinat tidak di-encode** (bukan `%2C`) supaya
+  rute terbaca. Urutan percobaan: paket `com.google.android.apps.maps` →
+  intent tanpa paket (Maps Go/nama lain) → `https://www.google.com/maps/dir/`
+  (app atau browser) → `geo:`.
 - **Tempel link Google Maps** (mis. `https://maps.google.com/.../@-7.65,111.33,...`
   atau `!3d..!4d..` / `?q=lat,lon`) → koordinat dibaca otomatis dari link.
+  Link yang ditempel bisa langsung dinavigasi tanpa menekan **Cari** dulu.
 - **Lihat peta** membuka `geo:` ke tujuan; **Hentikan** → `/goto?stop=1`.
+- Kalau tombol tidak membuka apa pun, pastikan aplikasi **Google Maps**
+  terpasang dan tidak dinonaktifkan. Tanpa Maps, tombol membuka Google Maps
+  di browser.
 
 ## Tampilan
 
 Gaya **Pixel OS / Material You**, tanpa AndroidX:
 
-- latar `#101114`, permukaan `#17181B`, chip `#23252B`;
-- judul besar *Mochi Dasai* + baris status kecil;
-- kartu sudut membulat (`GradientDrawable`), chip pil, bottom navigation;
+- latar `#0E0F12`, permukaan `#17181C`, chip `#26282E`;
+- judul besar *Mochi* + *Dasai* beraksen, baris status dengan titik sambung;
+- kartu sudut membulat (`GradientDrawable`) + garis tepi tipis, chip pil,
+  hero card bergradasi mengikuti aksen;
+- **bottom navigation melayang** (pil membulat, elevasi, margin) dengan ikon
+  vektor garis (rumah, lonceng, panah, ponsel) yang digambar lewat `Canvas`,
+  bukan resource drawable;
 - aksen mengikuti `system_accent1_200` di Android 12+, cadangan `#3DDC97`;
-- ikon **mochi** (wajah) adaptif + **monochrome layer** untuk ikon bertema
-  Android 13+.
+- ikon **mochi** (wajah + daun) adaptif + **monochrome layer** untuk ikon
+  bertema Android 13+, serta ikon legacy per density.
+
+> Pilih layar OLED (`Tampilan`) sudah dipetakan benar: *Menu*, *Ubah mood*,
+> dan *Makan* tidak lewat `/next` (yang hanya memutar layar 0–8), tetapi ke
+> `/menu?open=1`, `/menu?pick=mood`, dan `/feed`; *Wajah* ke `/menu?close=1`.
 
 ## Struktur proyek
 

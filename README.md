@@ -391,9 +391,9 @@ Android asli dengan gaya **Pixel OS / Material You**.
 |---|---|
 | File | `android-app/MochiDasai.apk` |
 | Package | `com.xx1ndr.mochi` |
-| Ukuran | ± 70 KB |
+| Ukuran | ± 85 KB |
 | Android | 6.0+ (minSdk 23), target 34 |
-| Tampilan | gelap ala **Pixel OS / Material You** (kartu membulat, chip pil, ikon adaptif + monochrome) |
+| Tampilan | gelap ala **Pixel OS / Material You** (hero bergradasi, kartu membulat, chip pil, **navbar melayang**, ikon adaptif + monochrome) |
 | Arsitektur | native, tanpa WebView; bicara langsung ke `/api/status` + endpoint aksi |
 
 Tab:
