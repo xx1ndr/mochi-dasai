@@ -73,6 +73,22 @@ Di tab **Navigasi**:
   terpasang dan tidak dinonaktifkan. Tanpa Maps, tombol membuka Google Maps
   di browser.
 
+### Share lokasi langsung dari Google Maps
+
+Tidak perlu mencari ulang tempat di dalam app:
+
+1. Buka **Google Maps** → pilih tempat → **Share** (Bagikan).
+2. Pilih **Mochi Dasai** (terdaftar sebagai tujuan share `text/plain`).
+3. App terbuka di tab **Navigasi**, membaca koordinat dari teks/link Maps,
+   lalu otomatis mengirim rute ke mochi (`/goto`).
+
+Cara kerjanya: `ACTION_SEND` (`EXTRA_TEXT`) atau link `geo:` dibaca oleh
+`handleSharedIntent()`; koordinat diambil dari pola `@lat,lon`,
+`!3d..!4d..`, `?q/ll/destination/daddr/...`, `geo:`, atau pasangan angka.
+Link pendek (`maps.app.goo.gl`) diikuti redirect-nya; kalau tetap tidak ada
+koordinat, nama tempat dicari lewat geocoder ESP32 (`/find`).
+`onNewIntent()` membuat share tetap diproses walau app sudah terbuka.
+
 ## Tampilan
 
 Gaya **Pixel OS / Material You**, tanpa AndroidX:

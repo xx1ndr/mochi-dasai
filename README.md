@@ -407,6 +407,8 @@ Tab:
   OSRM + panah kompas). Tombol **Navigasi GPS · Google Maps** membuka navigasi
   turn-by-turn Google Maps di HP. Bisa juga **tempel link Google Maps**
   (mis. `.../@-7.65,111.33,...`) — koordinat diambil otomatis.
+  **Share langsung dari Google Maps** (pilih tempat → Share → **Mochi Dasai**)
+  juga bisa: koordinat/link dibaca lalu rute otomatis dikirim ke mochi.
 - **Monitor** — baterai, jaringan, status izin notifikasi, sakelar penerusan
   notif, **Akses notifikasi**, **Alamat mochi** (ganti IP/hotspot), **Kirim
   lokasi** (GPS HP ke `/location?src=hp`).

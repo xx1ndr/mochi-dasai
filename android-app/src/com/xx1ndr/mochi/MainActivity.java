@@ -219,6 +219,9 @@ public class MainActivity extends Activity {
 
     if (Build.VERSION.SDK_INT >= 23) ensureLocationPermission(false);
     startBattery();
+
+    // Kalau dibuka dari tombol "Share" Google Maps / link geo:.
+    handleSharedIntent(getIntent());
   }
 
   /** Navbar melayang: pil membulat + ikon vektor, menempel di bawah dengan margin. */
@@ -928,9 +931,10 @@ public class MainActivity extends Activity {
     if (s == null) return null;
     String[] pats = {
         "@(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)",
-        "[?&]q=(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)",
-        "[?&]ll=(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)",
-        "!3d(-?\\d{1,3}\\.\\d+)!4d(-?\\d{1,3}\\.\\d+)"
+        "!3d(-?\\d{1,3}\\.\\d+)!4d(-?\\d{1,3}\\.\\d+)",
+        "[?&](?:q|ll|query|destination|daddr|center|sll)=(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)",
+        "geo:(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)",
+        "(-?\\d{1,3}\\.\\d{3,}),\\s*(-?\\d{1,3}\\.\\d{3,})"
     };
     for (String p : pats) {
       Matcher m = Pattern.compile(p).matcher(s);
@@ -942,6 +946,179 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
       }
+    }
+    return null;
+  }
+
+  // ---------- share lokasi dari Google Maps ----------
+
+  /**
+   * Menerima lokasi dari Google Maps lewat tombol "Share" (ACTION_SEND) atau
+   * link geo:, lalu otomatis mengirim rutenya ke mochi. Jadi tidak perlu
+   * mencari tempat lagi di dalam app.
+   */
+  private void handleSharedIntent(Intent it) {
+    if (it == null) return;
+    String action = it.getAction();
+    String shared = null;
+    if (Intent.ACTION_SEND.equals(action)) {
+      CharSequence cs = it.getCharSequenceExtra(Intent.EXTRA_TEXT);
+      if (cs != null) shared = cs.toString();
+      if (shared == null) {
+        CharSequence sub = it.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+        if (sub != null) shared = sub.toString();
+      }
+    } else if (Intent.ACTION_VIEW.equals(action) && it.getData() != null) {
+      shared = it.getData().toString();
+    }
+    if (shared == null) return;
+    final String text = shared.trim();
+    if (text.length() == 0 || !looksLikeMaps(text)) return;
+
+    selectTab(2);
+    destResult.setText("Menerima lokasi dari Google Maps...");
+
+    // 1) kalau koordinat sudah ada di teks/link.
+    double[] ll = extractLatLng(text);
+    if (ll != null) {
+      acceptSharedLocation(ll[0], ll[1]);
+      return;
+    }
+
+    // 2) resolve link pendek (maps.app.goo.gl) atau cari nama lewat ESP32.
+    new Thread(new Runnable() {
+      @Override public void run() {
+        double[] found = null;
+        String url = firstUrl(text);
+        if (url != null) {
+          String full = resolveRedirects(url);
+          if (full != null) found = extractLatLng(full);
+        }
+        if (found == null) {
+          String name = placeName(text);
+          if (name.length() > 0) found = findOnMochi(name);
+        }
+        final double[] f = found;
+        ui.post(new Runnable() {
+          @Override public void run() {
+            if (f != null) {
+              acceptSharedLocation(f[0], f[1]);
+            } else {
+              destResult.setText("Lokasi tidak terbaca. Buka Google Maps, pilih "
+                  + "tempat, Share -> Mochi Dasai (link yang lebih lengkap).");
+            }
+          }
+        });
+      }
+    }).start();
+  }
+
+  private void acceptSharedLocation(double lat, double lon) {
+    foundLat = lat;
+    foundLon = lon;
+    foundName = "Google Maps";
+    String coords = String.format(Locale.US, "%.5f, %.5f", lat, lon);
+    if (destInput != null) destInput.setText(coords);
+    destResult.setText("Dari Google Maps: " + coords + "\nMengirim rute ke mochi...");
+    Toast.makeText(this, "Lokasi dari Google Maps diterima", Toast.LENGTH_SHORT).show();
+    doGoto();
+  }
+
+  private static boolean looksLikeMaps(String s) {
+    String l = s.toLowerCase(Locale.US);
+    return l.contains("maps.app.goo.gl") || l.contains("goo.gl/maps")
+        || l.contains("google.com/maps") || l.contains("maps.google.")
+        || l.contains("geo:") || l.contains("!3d") || l.contains("@-")
+        || l.contains("latitude") || extractLatLngStatic(s) != null;
+  }
+
+  private static double[] extractLatLngStatic(String s) {
+    if (s == null) return null;
+    Matcher m = Pattern.compile("(-?\\d{1,3}\\.\\d{4,}),\\s*(-?\\d{1,3}\\.\\d{4,})").matcher(s);
+    if (m.find()) {
+      try {
+        double la = Double.parseDouble(m.group(1));
+        double lo = Double.parseDouble(m.group(2));
+        if (la >= -90 && la <= 90 && lo >= -180 && lo <= 180) return new double[]{la, lo};
+      } catch (Exception ignored) {
+      }
+    }
+    return null;
+  }
+
+  private static String firstUrl(String s) {
+    Matcher m = Pattern.compile("https?://\\S+").matcher(s);
+    return m.find() ? m.group() : null;
+  }
+
+  /** Baris pertama yang bukan URL/koordinat, dipakai untuk mencari di ESP32. */
+  private static String placeName(String s) {
+    String[] lines = s.split("\\r?\\n");
+    for (String line : lines) {
+      String t = line.trim();
+      if (t.length() == 0) continue;
+      if (t.startsWith("http")) continue;
+      if (extractLatLngStatic(t) != null) continue;
+      return t;
+    }
+    return "";
+  }
+
+  /** Ikuti redirect link pendek Google Maps, lalu ambil URL/koordinat final. */
+  private String resolveRedirects(String url) {
+    HttpURLConnection c = null;
+    try {
+      c = (HttpURLConnection) new URL(url).openConnection();
+      c.setInstanceFollowRedirects(true);
+      c.setConnectTimeout(7000);
+      c.setReadTimeout(7000);
+      c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) MochiDasai");
+      c.getResponseCode();
+      String fin = c.getURL().toString();
+      if (extractLatLng(fin) != null) return fin;
+      // sebagian link butuh baca body untuk menemukan URL/koordinat penuh
+      BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+      StringBuilder b = new StringBuilder();
+      String line;
+      int n = 0;
+      while ((line = r.readLine()) != null && n < 600) { b.append(line).append('\n'); ++n; }
+      r.close();
+      String body = b.toString();
+      if (extractLatLng(body) != null) return body;
+      String u2 = firstUrl(body);
+      if (u2 != null && !u2.equals(url)) return u2;
+      return fin;
+    } catch (Exception e) {
+      return null;
+    } finally {
+      if (c != null) c.disconnect();
+    }
+  }
+
+  /** Cari koordinat lewat geocoder ESP32 (/find). */
+  private double[] findOnMochi(String q) {
+    HttpURLConnection c = null;
+    try {
+      String url = normalizeBase(baseUrl) + "find?q=" + enc(q);
+      c = (HttpURLConnection) new URL(url).openConnection();
+      c.setConnectTimeout(7000);
+      c.setReadTimeout(9000);
+      int code = c.getResponseCode();
+      if (code < 200 || code >= 300) return null;
+      BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+      StringBuilder b = new StringBuilder();
+      String line;
+      while ((line = r.readLine()) != null) b.append(line);
+      r.close();
+      JSONObject o = new JSONObject(b.toString());
+      if (o.optBoolean("ok", false)) {
+        double la = o.optDouble("lat", Double.NaN);
+        double lo = o.optDouble("lon", Double.NaN);
+        if (!Double.isNaN(la) && !Double.isNaN(lo)) return new double[]{la, lo};
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (c != null) c.disconnect();
     }
     return null;
   }
@@ -1498,6 +1675,14 @@ public class MainActivity extends Activity {
   public void onBackPressed() {
     if (tab != 0) selectTab(0);
     else super.onBackPressed();
+  }
+
+  /** Share lokasi dari Google Maps saat app sudah terbuka (activity di depan). */
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    handleSharedIntent(intent);
   }
 
   @Override

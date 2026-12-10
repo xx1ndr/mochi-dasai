@@ -2466,82 +2466,85 @@ static void drawSpotify() {
   bool playing = spIsPlaying();
   const char* src = spFromUsb ? "USB" : "wifi";
 
+  // Header seragam untuk semua keadaan: titik, label, sumber, status putar.
+  auto header = [&](const char* right, bool showState) {
+    oled.drawDisc(2, 4, 2);
+    oled.setFont(u8g2_font_5x7_tf);
+    oled.drawStr(7, 8, "SPOTIFY");
+    int rw = oled.getUTF8Width(right);
+    oled.drawStr(127 - rw, 8, right);
+    if (showState) {
+      int sx = 127 - rw - 10;
+      if (playing) {
+        oled.drawTriangle(sx, 2, sx, 8, sx + 5, 5);
+      } else {
+        oled.drawBox(sx, 2, 2, 6);
+        oled.drawBox(sx + 4, 2, 2, 6);
+      }
+    }
+    oled.drawHLine(0, 10, 128);
+  };
+
   // ---- belum ada kredensial: arahkan ke alamat web yang sedang aktif
   if (!spotifyConfigured() && !spHaveTrack) {
-    oled.drawCircle(64, 19, 12);
-    oled.drawCircle(64, 19, 6);
-    oled.drawDisc(64, 19, 2);
+    header("off", false);
+    drawVinyl(64, 24, false);
     oled.setFont(u8g2_font_6x10_tf);
     const char* a = "Belum tersambung";
-    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 44, a);
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 51, a);
     oled.setFont(u8g2_font_5x7_tf);
     char alamat[40];
     snprintf(alamat, sizeof(alamat), "atur di http://%s",
              WiFi.status() == WL_CONNECTED
                ? WiFi.localIP().toString().c_str()
                : WiFi.softAPIP().toString().c_str());
-    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 57, alamat);
+    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 62, alamat);
     return;
   }
 
   // ---- tidak ada lagu diputar
   if (!spHaveTrack) {
-    drawVinyl(20, 20, false);
+    header(src, true);
+    drawVinyl(20, 33, false);
     oled.setFont(u8g2_font_6x10_tf);
-    oled.drawStr(43, 17, "Tidak ada");
-    oled.drawStr(43, 28, "lagu");
+    oled.drawStr(45, 26, "Tidak ada");
+    oled.drawStr(45, 38, "lagu");
     oled.setFont(u8g2_font_5x7_tf);
-    oled.drawStr(43, 39, "Buka Spotify");
-    oled.drawStr(43, 47, "lalu play");
-    char alamat[40];
-    snprintf(alamat, sizeof(alamat), "web http://%s",
-             WiFi.status() == WL_CONNECTED
-               ? WiFi.localIP().toString().c_str()
-               : WiFi.softAPIP().toString().c_str());
-    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 61, alamat);
+    oled.drawStr(45, 50, "Buka Spotify");
+    oled.drawStr(45, 59, "lalu play");
     return;
   }
 
   // ---- cover album 40x40 (cadangan: piringan berputar)
   if (spArtReady) {
-    oled.drawXBMP(0, 0, ART_W, ART_H, spArtBits);
-    oled.drawFrame(0, 0, ART_W + 2, ART_H + 2);
+    oled.drawXBMP(0, 11, ART_W, ART_H, spArtBits);
+    oled.drawFrame(0, 11, ART_W + 2, ART_H + 2);
   } else {
-    drawVinyl(ART_W / 2, ART_H / 2, playing);
+    drawVinyl(ART_W / 2, 11 + ART_H / 2, playing);
   }
 
   const int tx = 45;
-  const int tw = 128 - tx;
-
-  // ---- header kecil: sumber data + ikon play/pause
-  oled.setFont(u8g2_font_5x7_tf);
-  oled.drawStr(tx, 7, "SPOTIFY");
-  int sw = oled.getUTF8Width(src);
-  oled.drawStr(127 - sw, 7, src);
-  int ix = 127 - sw - 9;
-  if (playing) {
-    oled.drawTriangle(ix, 1, ix, 7, ix + 5, 4);
-  } else {
-    oled.drawBox(ix, 1, 2, 6);
-    oled.drawBox(ix + 4, 1, 2, 6);
-  }
+  const int tw = 128 - tx - 1;
 
   // ---- judul 1-2 baris, lalu artis
   oled.setFont(u8g2_font_helvB08_tf);
   char l1[64], l2[64];
   splitWrap(spTitle, tw, l1, sizeof(l1), l2, sizeof(l2));
-  int yTitle = l2[0] ? 18 : 24;
-  oled.drawStr(tx, yTitle, l1);
-  if (l2[0]) oled.drawStr(tx, 30, l2);
+  if (l2[0]) {
+    oled.drawStr(tx, 22, l1);
+    oled.drawStr(tx, 32, l2);
+  } else {
+    oled.drawStr(tx, 25, l1);
+  }
   oled.setFont(u8g2_font_5x7_tf);
-  drawFit(tx, l2[0] ? 41 : 38, spArtist, tw);
+  drawFit(tx, l2[0] ? 44 : 40, spArtist, tw);
 
-  // ---- progress bar + waktu + ekualiser
+  // ---- progress bar tipis di atas waktu
   uint32_t pos = spPositionMs();
-  oled.drawRFrame(0, 44, 128, 6, 3);
+  oled.drawRFrame(0, 54, 128, 4, 2);
   int fill = spDuration ? (int)(126UL * pos / spDuration) : 0;
   if (fill > 126) fill = 126;
-  if (fill > 0) oled.drawRBox(1, 45, fill, 4, 2);
+  if (fill > 0) oled.drawRBox(1, 55, fill, 2, 1);
 
   auto fmt = [](uint32_t ms, char* out, size_t n) {
     uint32_t s = ms / 1000;
@@ -2558,11 +2561,11 @@ static void drawSpotify() {
     for (int i = 0; i < 5; ++i) {
       float v = sinf(t / 220.0f + i * 0.9f);
       int hgt = 2 + (int)((v + 1.0f) * 2.5f);
-      oled.drawBox(57 + i * 4, 62 - hgt, 2, hgt);
+      oled.drawBox(57 + i * 4, 63 - hgt, 2, hgt);
     }
   } else {
     const char* p = "dijeda";
-    oled.drawStr((128 - oled.getUTF8Width(p)) / 2, 62, p);
+    oled.drawStr((128 - oled.getUTF8Width(p)) / 2, 63, p);
   }
 }
 
