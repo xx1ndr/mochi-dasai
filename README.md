@@ -33,8 +33,7 @@ tanpa sensor, buka Serial Monitor dan ketik `s` (= sentuh pendek) atau `l`
 
 Layar utama: Wajah mochi -> Jam+cuaca -> Navigasi/Lokasi -> Cuaca -> Pesan (WA/TG) -> Sistem.
 Layar tambahan: Menu, Ubah mood, Makan (muncul lewat sentuhan), **Spotify**
-(cover album + judul/artis + progress) dan **Lirik** (lirik tersinkron dari
-lrclib.net).
+(judul/artis + progress) dan **Lirik** (lirik tersinkron dari lrclib.net).
 
 ---
 
@@ -143,8 +142,6 @@ atau **PlatformIO**. Kode dan config-nya sama, cuma beda cara buka.
    - `U8g2` (olikraus)
    - `ArduinoJson` (Benoit Blanchon) — **harus v7**, kalau dapatnya v6 kode error
    - `PubSubClient` (Nick O'Leary)
-   - `JPEGDEC` (Larry Bank / bitbank2) — decode cover album Spotify
-     (atau lewat CLI: `arduino-cli lib install JPEGDEC`)
 5. Set di menu **Tools**:
    - Board: **ESP32C3 Dev Module**
    - Port: COMx yang muncul setelah board dicolok
@@ -333,7 +330,7 @@ Menu tutup otomatis setelah 12 detik tanpa input, sama seperti lewat tombol.
 | `/goto?lat=&lon=` | mulai navigasi otomatis (turn-by-turn, OSRM) |
 | `/find?q=Monas Jakarta` | cari nama tempat jadi koordinat (Nominatim, cadangan Open-Meteo tanpa TLS) |
 | `/goto?stop=1` | hentikan navigasi otomatis |
-| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_cover`, `spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `reset_prev`, `wifi_status`, `wifi_reason`, `wifi_ch`, `wifi_scan_ch`, `sta_paused`), dll |
+| `/api/status` | JSON status: `clock_src` (`ntp|hp|pc|-`), `menu`/`menu_index` (item yang tersorot, kosong jika menu tutup), `gps` = lokasi HP/web/IP (`src`, `lat`, `lon`, `fix`), cuaca, rute, Spotify (`spotify_lyrics`, `spotify_lyrics_sync`, `spotify_lyrics_msg`, `spotify_lyric_now`), diagnosa daya/WiFi (`boot_count`, `reset`, `reset_prev`, `wifi_status`, `wifi_reason`, `wifi_ch`, `wifi_scan_ch`, `sta_paused`), dll |
 | `/nav?kind=left&dist=200&road=..` | kirim perintah belokan manual ke layar **Navigasi** |
 | `/face?frame=45` | diagnosa: diamkan animasi DASAI di satu frame |
 | `/face?auto=1` | lanjutkan animasi wajah normal |
@@ -546,9 +543,9 @@ Bridge membuka port `COM8` (115200 baud) dan menulis:
   (untuk menguji router yang memblokir MAC perangkat).
 - `Z<client_id>|<refresh_token>[|<secret>]\n` isi kredensial Spotify lewat
   kabel; nilainya tidak pernah dicetak balik.
-- `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000,"u":"https://..."}\n`
-  lagu Spotify dari bridge PC (jalan tanpa WiFi; `u` = URL cover opsional,
-  lihat bagian Spotify lewat kabel USB).
+- `P{"p":1,"t":"judul","a":"artis","pr":1234,"du":234000}\n`
+  lagu Spotify dari bridge PC (jalan tanpa WiFi; lihat bagian Spotify lewat
+  kabel USB).
 - `V\n` layar berikutnya; `V<0..8>\n` langsung pilih layar (0 wajah, 1 jam,
   2 navigasi, 3 cuaca, 4 notif, 5 spotify, 6 lirik, 7 sistem, 8 baterai).
 - `F\n` kasih makan (sama dengan tombol `/feed` di web).
@@ -636,12 +633,12 @@ ESP32 menanyakan lagu langsung ke **Spotify Web API** (tanpa PC/bridge), jadi
 jalan juga kalau lagu diputar dari HP. Syaratnya ESP32 tersambung WiFi rumah
 yang bisa internet. Hasilnya tampil di layar **SPOTIFY** OLED:
 
-- cover album **40x40** di kiri (JPEG dari Spotify di-decode lalu di-dither
-  jadi 1-bit); sementara cover belum siap, tampil piringan hitam berputar,
 - header `SPOTIFY` + ikon play/pause + sumber data (`wifi` atau `USB`),
-- judul sampai **2 baris** (dipotong rapi, bukan marquee) dan nama artis,
-- progress bar, waktu berjalan / total durasi,
+- judul memakai **lebar penuh**, sampai **2 baris** (dipotong rapi, bukan
+  marquee), lalu nama artis,
+- progress bar tipis, waktu berjalan / total durasi,
 - ekualiser beranimasi saat diputar, tulisan `dijeda` saat pause.
+- tanpa cover album — teks jadi lebih besar dan layar lebih bersih.
 
 Data di-update tiap ~10 detik; access token di-refresh otomatis. Kalau belum ada
 kredensial, layar menampilkan alamat web yang sedang aktif; kalau tidak ada lagu,
@@ -716,13 +713,12 @@ menyatu di `bridge_baileys.js` (satu proses, satu port COM8, tidak berebut).
    status play/pause, dan progress bar. Update tiap 10 detik.
 
 Bridge mengirim baris serial
-`P{"p":1,"t":"judul","a":"artis","pr":...,"du":...,"u":"https://..."}`
-(format JSON supaya judul boleh mengandung karakter apa pun). Field `u` berisi
-URL gambar album terkecil; ESP mengunduhnya sendiri lewat WiFi lalu men-decode
-jadi cover di OLED. Kalau PC berhenti mengirim >30 detik, status play otomatis
-berubah jadi `pause`. Data WiFi (kalau suatu saat board bisa internet) tetap
-dipakai sebagai cadangan: bridge yang aktif menang, dan polling WiFi berhenti
-selama data kabel masih segar.
+`P{"p":1,"t":"judul","a":"artis","pr":...,"du":...}`
+(format JSON supaya judul boleh mengandung karakter apa pun). Kalau PC
+berhenti mengirim >30 detik, status play otomatis berubah jadi `pause`. Data
+WiFi (kalau suatu saat board bisa internet) tetap dipakai sebagai cadangan:
+bridge yang aktif menang, dan polling WiFi berhenti selama data kabel masih
+segar.
 
 > PC harus menyala dan bridge harus jalan. Token tidak pernah dicetak ke log;
 > file `bridge/spotify_token.txt` tetap gitignored.
@@ -739,9 +735,9 @@ alternatif lewat kabel:
 2. Buka `http://localhost:8080/` di PC, atau `http://<IP-PC>:8080/` dari HP
    yang tersambung WiFi yang sama (IP dicetak di log bridge, mis.
    `[web] http://192.168.1.5:8080/ (dari HP)`).
-3. Yang bisa dilakukan: lihat lagu Spotify (cover album, judul, artis, progress
-   bar), ganti layar, ganti mood, kasih makan, hapus notif, segarkan cuaca/jam,
-   jeda WiFi, kirim notifikasi, dan restart ESP.
+3. Yang bisa dilakukan: lihat lagu Spotify (judul, artis, progress bar), ganti
+   layar, ganti mood, kasih makan, hapus notif, segarkan cuaca/jam, jeda WiFi,
+   kirim notifikasi, dan restart ESP.
 
 Halaman ini hanya ada selama bridge jalan; perintahnya diterjemahkan jadi
 perintah serial `V`, `F`, `C`, `M`, `N`, `Q`, `R` di atas. Halaman web asli di
@@ -770,7 +766,6 @@ dipakai lagi begitu board tersambung ke WiFi.
 | Hotspot `mochi-dasai` hilang timbul | channel hotspot beda dengan router; samakan `AP_CHANNEL` dengan channel router, jauhkan ESP dari sumber daya lemah |
 | Hotspot **sama sekali** tidak terlihat di HP maupun PC (padahal `[ap] softAP=1`) | uji dengan sketch AP minimal; kalau tetap tak terlihat di jarak <10 cm, pemancar board bermasalah: cek antena (konektor u.FL perlu antena, komponen 0Ω dekat antena), ganti kabel/port USB (catu lemah membuat PA lemah), atau ganti board. Bukan masalah channel/password |
 | Spotify tidak tampil | cek `spotify_error` di `/api/status`; `refresh ditolak` → ulangi `spotify_auth.js`; pastikan redirect URI dan Test User di Dashboard sesuai, lagu sedang diputar, WiFi rumah aktif |
-| Cover album tidak muncul | `spotify_cover` harus `true`; butuh heap cukup dan WiFi (gambar diunduh ESP). Kalau gagal terus, cek log `[art]`; piringan berputar adalah cadangan normal |
 | Lirik kosong / `tidak ada` | cek `spotify_lyrics_msg` dan log `[lrc]`; butuh WiFi + lagu yang ada di lrclib.net. Judul/artis yang aneh (fitur, remix) kadang tidak ketemu — coba lagu lain |
 | ESP restart sendiri | catu daya lemah atau brownout; pakai kabel USB pendek |
 | Layar patah-patah | normal; refresh 10 fps, fetching cuaca sesekali memblokir ~1-2 s |

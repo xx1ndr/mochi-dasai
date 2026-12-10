@@ -21,7 +21,6 @@
 #include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
-#include <JPEGDEC.h>           // cover album Spotify (JPEG 1-bit)
 #include <Preferences.h>
 #include <time.h>
 #include <sys/time.h>
@@ -1079,109 +1078,6 @@ static bool httpsRaw(WiFiClientSecure& tls, const char* tag, const char* host,
   return code > 0;
 }
 
-// Unduh isi biner (cover JPEG) dengan batas ukuran. String tidak dipakai
-// karena byte 0x00 di dalam JPEG akan memotong data.
-static bool httpsGetBin(WiFiClientSecure& tls, const char* tag, const char* host,
-                        const String& path, uint8_t* out, size_t maxLen,
-                        size_t& outLen, int& code) {
-  outLen = 0;
-  code = 0;
-  uint32_t mulai    = millis();
-  uint32_t deadline = mulai + 15000;
-
-  IPAddress ip;
-  if (WiFi.hostByName(host, ip) != 1) { code = -3; return false; }
-  int rc = tls.connect(ip, 443, host, nullptr, nullptr, nullptr);
-  if (rc != 1) { tls.stop(); return false; }
-
-  String req = String("GET ") + path + " HTTP/1.1\r\nHost: " + host +
-               "\r\nUser-Agent: mochi-dasai\r\nAccept: image/jpeg\r\n"
-               "Connection: close\r\n\r\n";
-  if (tls.write((const uint8_t*)req.c_str(), req.length()) != (int)req.length()) {
-    tls.stop();
-    return false;
-  }
-
-  String line;
-  if (!bacaBaris(tls, line, deadline)) { tls.stop(); return false; }
-  int sp = line.indexOf(' ');
-  code = (sp > 0) ? line.substring(sp + 1).toInt() : 0;
-
-  bool chunked = false;
-  long contentLen = -1;
-  for (int i = 0; i < 60; ++i) {
-    if (!bacaBaris(tls, line, deadline)) break;
-    if (!line.length()) break;
-    String low = line;
-    low.toLowerCase();
-    if (low.indexOf("transfer-encoding:") >= 0 && low.indexOf("chunked") >= 0)
-      chunked = true;
-    if (low.startsWith("content-length:"))
-      contentLen = low.substring(15).toInt();
-  }
-
-  uint8_t tmp[256];
-  auto taruh = [&](const uint8_t* p, size_t n) {
-    if (outLen >= maxLen) return;
-    size_t room = maxLen - outLen;
-    if (n > room) n = room;
-    memcpy(out + outLen, p, n);
-    outLen += n;
-  };
-
-  if (chunked) {
-    size_t left = 0;
-    for (;;) {
-      if (outLen >= maxLen) break;
-      if (!left) {
-        String sz;
-        if (!bacaBaris(tls, sz, deadline)) break;
-        sz.trim();
-        if (!sz.length()) continue;
-        left = (size_t)strtoul(sz.c_str(), nullptr, 16);
-        if (!left) break;
-      }
-      size_t want = left < sizeof(tmp) ? left : sizeof(tmp);
-      int got = bacaData(tls, tmp, want, deadline);
-      if (got <= 0) break;
-      taruh(tmp, (size_t)got);
-      left -= (size_t)got;
-      if (!left) {
-        String buang;
-        bacaBaris(tls, buang, deadline);
-      }
-    }
-  } else {
-    size_t want = (contentLen > 0) ? (size_t)contentLen : maxLen;
-    if (want > maxLen) want = maxLen;
-    while (outLen < want) {
-      int got = bacaData(tls, tmp, sizeof(tmp), deadline);
-      if (got <= 0) break;
-      taruh(tmp, (size_t)got);
-    }
-  }
-  tls.stop();
-  Serial.printf("[%s] http=%d bytes=%u %lums\n", tag, code, (unsigned)outLen,
-                (unsigned long)(millis() - mulai));
-  return code > 0 && outLen > 0;
-}
-
-// Pisahkan "https://host/path?query" menjadi host + path.
-static bool pisahUrl(const char* url, char* host, size_t hostN, String& path) {
-  const char* p = url;
-  if (strncmp(p, "https://", 8) == 0) p += 8;
-  else if (strncmp(p, "http://", 7) == 0) p += 7;
-  else return false;
-  const char* slash = strchr(p, '/');
-  if (!slash) return false;
-  size_t n = (size_t)(slash - p);
-  if (n == 0 || n >= hostN) return false;
-  memcpy(host, p, n);
-  host[n] = 0;
-  path = String(slash);
-  return true;
-}
-
 static bool tgRawGet(WiFiClientSecure& tls, const String& path, String& body) {
   int code = 0;
   return httpsRaw(tls, "tg", "api.telegram.org", "GET", path,
@@ -1290,18 +1186,6 @@ static char     spErrorUsb[32] = "-";
 static bool     spFromUsb    = false;
 static uint32_t spUsbAt      = 0;
 
-// ---- cover album ----
-// Gambar terkecil dari Spotify (biasanya 64x64) di-decode jadi abu-abu,
-// diperkecil ke 40x40 lalu di-dither Floyd-Steinberg menjadi XBM 1-bit.
-#define ART_W 40
-#define ART_H 40
-static char     spArtUrl[220] = "";
-static uint32_t spArtTryKey   = 0;   // lagu yang gambarnya sedang diunduh
-static uint32_t spArtDoneKey  = 0;   // lagu yang gambarnya sudah siap
-static uint32_t spArtTryAt    = 0;
-static bool     spArtReady    = false;
-static uint8_t  spArtBits[ART_W * ((ART_H + 7) / 8)];
-
 // ---- lirik (lrclib.net) ----
 #define LRC_MAX      64
 #define LRC_TEXT     58
@@ -1325,11 +1209,6 @@ static uint32_t textHash(const char* a, const char* b) {
 static uint32_t spTrackHash() { return textHash(spTitle, spArtist); }
 
 static void resetTrackExtras() {
-  spArtUrl[0]   = 0;
-  spArtReady    = false;
-  spArtTryKey   = 0;
-  spArtDoneKey  = 0;
-  spArtTryAt    = 0;
   lrcCount      = 0;
   lrcSynced     = true;
   lrcState      = 0;
@@ -1413,117 +1292,7 @@ static bool spotifyRefresh(WiFiClientSecure& tls) {
   return true;
 }
 
-// ------------------------------------------------------------ cover & lirik
-// Decode cover Spotify jadi XBM 40x40. JPEGDEC menulis abu-abu per blok;
-// blok-blok itu dirata-rata ke sel 40x40, lalu di-dither 1-bit.
-static uint16_t artAcc[ART_W * ART_H];
-static uint16_t artCnt[ART_W * ART_H];
-static int16_t  artGrey[ART_W * ART_H];
-static int artSrcW = 0, artSrcH = 0;
-
-static int artDrawBlock(JPEGDRAW* d) {
-  const uint8_t* px = (const uint8_t*)d->pPixels;
-  if (!px || d->iBpp != 8 || artSrcW <= 0 || artSrcH <= 0) return 1;
-  for (int y = 0; y < d->iHeight; ++y) {
-    int iy = d->y + y;
-    if (iy < 0 || iy >= artSrcH) continue;
-    int dy = iy * ART_H / artSrcH;
-    for (int x = 0; x < d->iWidthUsed; ++x) {
-      int ix = d->x + x;
-      if (ix < 0 || ix >= artSrcW) continue;
-      int dx = ix * ART_W / artSrcW;
-      int idx = dy * ART_W + dx;
-      artAcc[idx] = (uint16_t)(artAcc[idx] + px[y * d->iWidth + x]);
-      if (artCnt[idx] < 60000) artCnt[idx]++;
-    }
-  }
-  return 1;
-}
-
-static bool decodeArt(const uint8_t* jpg, size_t n) {
-  static JPEGDEC dec;
-  if (!dec.openRAM((uint8_t*)jpg, (int)n, artDrawBlock)) return false;
-  int w = dec.getWidth(), h = dec.getHeight();
-  if (w < 8 || h < 8 || w > 512 || h > 512) { dec.close(); return false; }
-  artSrcW = w;
-  artSrcH = h;
-  memset(artAcc, 0, sizeof(artAcc));
-  memset(artCnt, 0, sizeof(artCnt));
-  dec.setPixelType(EIGHT_BIT_GRAYSCALE);
-  int ok = dec.decode(0, 0, 0);
-  dec.close();
-  if (!ok) return false;
-
-  for (int i = 0; i < ART_W * ART_H; ++i)
-    artGrey[i] = artCnt[i] ? (int16_t)(artAcc[i] / artCnt[i]) : 255;
-
-  // Floyd-Steinberg: terang = pixel menyala.
-  memset(spArtBits, 0, sizeof(spArtBits));
-  for (int y = 0; y < ART_H; ++y) {
-    for (int x = 0; x < ART_W; ++x) {
-      int i = y * ART_W + x;
-      int v = artGrey[i];
-      if (v < 0) v = 0;
-      if (v > 255) v = 255;
-      int nyala = (v >= 128);
-      if (nyala) spArtBits[y * ((ART_W + 7) / 8) + (x >> 3)] |=
-                     (uint8_t)(1u << (x & 7));
-      int err = v - (nyala ? 255 : 0);
-      auto sebar = [&](int xx, int yy, int num) {
-        if (xx < 0 || xx >= ART_W || yy < 0 || yy >= ART_H) return;
-        int j = yy * ART_W + xx;
-        int nv = artGrey[j] + err * num / 16;
-        if (nv < -256) nv = -256;
-        if (nv > 511)  nv = 511;
-        artGrey[j] = (int16_t)nv;
-      };
-      sebar(x + 1, y,     7);
-      sebar(x - 1, y + 1, 3);
-      sebar(x,     y + 1, 5);
-      sebar(x + 1, y + 1, 1);
-    }
-  }
-  return true;
-}
-
-static void artTask(WiFiClientSecure& tls) {
-  if (!spHaveTrack || !spArtUrl[0]) return;
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  uint32_t key = spTrackHash();
-  if (spArtDoneKey == key) return;
-  uint32_t now = millis();
-  if (spArtTryKey == key && spArtTryAt && now - spArtTryAt < 30000) return;
-  if (ESP.getFreeHeap() < 60000) return;
-
-  spArtTryKey = key;
-  spArtTryAt  = now;
-
-  char host[64];
-  String path;
-  if (!pisahUrl(spArtUrl, host, sizeof(host), path)) return;
-
-  uint8_t* buf = (uint8_t*)malloc(20000);
-  if (!buf) {
-    Serial.println("[art] heap kurang");
-    return;
-  }
-  size_t n = 0;
-  int code = 0;
-  bool ok = httpsGetBin(tls, "art", host, path, buf, 20000, n, code);
-  if (ok && n > 100 && decodeArt(buf, n)) {
-    if (spTrackHash() == key) {
-      spArtDoneKey = key;
-      spArtReady   = true;
-    }
-    Serial.printf("[art] cover %dx%d -> 40x40 (%u byte)\n",
-                  artSrcW, artSrcH, (unsigned)n);
-  } else {
-    Serial.printf("[art] gagal (http=%d, %u byte)\n", code, (unsigned)n);
-  }
-  free(buf);
-}
-
+// ------------------------------------------------------------ lirik
 static void lrcAdd(uint32_t t, const char* txt) {
   if (lrcCount >= LRC_MAX) return;
   char clean[LRC_TEXT];
@@ -1763,33 +1532,11 @@ static void spotifyTask(WiFiClientSecure& tls) {
   sanitize(spTitle,  sizeof(spTitle),  item["name"] | "");
   sanitize(spArtist, sizeof(spArtist), item["artists"][0]["name"] | "");
   uint32_t h = spTrackHash();
-  if (h != spKey) {                 // lagu berganti -> cover & lirik lama dibuang
+  if (h != spKey) {                 // lagu berganti -> lirik lama dibuang
     spKey = h;
     resetTrackExtras();
   }
   spFromUsb  = false;               // data WiFi ini yang paling baru
-
-  JsonArray imgs = item["album"]["images"];
-  if (imgs.isNull()) imgs = item["images"];
-  const char* art = "";
-  int bestW = 100000;
-  for (JsonObject im : imgs) {
-    int w = im["width"] | 0;
-    const char* u = im["url"] | "";
-    if (u && *u && w > 0 && w < bestW) { bestW = w; art = u; }
-  }
-  if (!*art) {
-    for (JsonObject im : imgs) {
-      const char* u = im["url"] | "";
-      if (u && *u) art = u;
-    }
-  }
-  if (*art && bestW <= 400 && strcmp(art, spArtUrl) != 0) {
-    snprintf(spArtUrl, sizeof(spArtUrl), "%s", art);
-    spArtReady = false;
-    spArtDoneKey = 0;
-    spArtTryAt = 0;
-  }
 
   spPlaying  = doc["is_playing"] | false;
   spProgress = doc["progress_ms"] | 0UL;
@@ -1816,7 +1563,6 @@ static void networkPollingTask(void*) {
   for (;;) {
     telegramTask(tls);
     spotifyTask(tls);
-    artTask(tls);
     lyricsTask(tls);
 #if AUTO_IP_GEO
     geoIpTask();      // dipindah dari loop(): HTTP bisa memblokir ~7 detik
@@ -2448,20 +2194,6 @@ static uint32_t spPositionMs() {
   return pos;
 }
 
-// Ikon piringan hitam: dipakai saat cover belum/tidak bisa diunduh.
-static void drawVinyl(int cx, int cy, bool playing) {
-  oled.drawCircle(cx, cy, 19);
-  oled.drawCircle(cx, cy, 14);
-  oled.drawCircle(cx, cy, 10);
-  oled.drawDisc(cx, cy, 4);
-  if (playing) {
-    float a = (float)(millis() % 3000) * (6.2831853f / 3000.0f);
-    int hx = cx + (int)(12.0f * cosf(a));
-    int hy = cy + (int)(12.0f * sinf(a));
-    oled.drawDisc(hx, hy, 2);
-  }
-}
-
 static void drawSpotify() {
   bool playing = spIsPlaying();
   const char* src = spFromUsb ? "USB" : "wifi";
@@ -2488,63 +2220,60 @@ static void drawSpotify() {
   // ---- belum ada kredensial: arahkan ke alamat web yang sedang aktif
   if (!spotifyConfigured() && !spHaveTrack) {
     header("off", false);
-    drawVinyl(64, 24, false);
     oled.setFont(u8g2_font_6x10_tf);
-    const char* a = "Belum tersambung";
-    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 51, a);
+    const char* a = "Spotify belum aktif";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 32, a);
     oled.setFont(u8g2_font_5x7_tf);
+    const char* b = "buka web lalu login";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 45, b);
     char alamat[40];
-    snprintf(alamat, sizeof(alamat), "atur di http://%s",
+    snprintf(alamat, sizeof(alamat), "http://%s",
              WiFi.status() == WL_CONNECTED
                ? WiFi.localIP().toString().c_str()
                : WiFi.softAPIP().toString().c_str());
-    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 62, alamat);
+    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 59, alamat);
     return;
   }
 
   // ---- tidak ada lagu diputar
   if (!spHaveTrack) {
     header(src, true);
-    drawVinyl(20, 33, false);
     oled.setFont(u8g2_font_6x10_tf);
-    oled.drawStr(45, 26, "Tidak ada");
-    oled.drawStr(45, 38, "lagu");
+    const char* a = "Belum ada lagu";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 33, a);
     oled.setFont(u8g2_font_5x7_tf);
-    oled.drawStr(45, 50, "Buka Spotify");
-    oled.drawStr(45, 59, "lalu play");
+    const char* b = "Buka Spotify, lalu play";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 47, b);
+    char alamat[40];
+    snprintf(alamat, sizeof(alamat), "web http://%s",
+             WiFi.status() == WL_CONNECTED
+               ? WiFi.localIP().toString().c_str()
+               : WiFi.softAPIP().toString().c_str());
+    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 61, alamat);
     return;
   }
 
-  // ---- cover album 40x40 (cadangan: piringan berputar)
-  if (spArtReady) {
-    oled.drawXBMP(0, 11, ART_W, ART_H, spArtBits);
-    oled.drawFrame(0, 11, ART_W + 2, ART_H + 2);
-  } else {
-    drawVinyl(ART_W / 2, 11 + ART_H / 2, playing);
-  }
-
-  const int tx = 45;
-  const int tw = 128 - tx - 1;
-
-  // ---- judul 1-2 baris, lalu artis
+  // ---- judul (1-2 baris) + artis, memakai lebar penuh tanpa cover
   oled.setFont(u8g2_font_helvB08_tf);
   char l1[64], l2[64];
-  splitWrap(spTitle, tw, l1, sizeof(l1), l2, sizeof(l2));
+  splitWrap(spTitle, 126, l1, sizeof(l1), l2, sizeof(l2));
   if (l2[0]) {
-    oled.drawStr(tx, 22, l1);
-    oled.drawStr(tx, 32, l2);
+    oled.drawStr(1, 22, l1);
+    oled.drawStr(1, 33, l2);
+    oled.setFont(u8g2_font_5x7_tf);
+    drawFit(1, 45, spArtist, 126);
   } else {
-    oled.drawStr(tx, 25, l1);
+    oled.drawStr(1, 29, l1);
+    oled.setFont(u8g2_font_5x7_tf);
+    drawFit(1, 43, spArtist, 126);
   }
-  oled.setFont(u8g2_font_5x7_tf);
-  drawFit(tx, l2[0] ? 44 : 40, spArtist, tw);
 
-  // ---- progress bar tipis di atas waktu
+  // ---- progress bar tipis + waktu + status
   uint32_t pos = spPositionMs();
-  oled.drawRFrame(0, 54, 128, 4, 2);
+  oled.drawRFrame(0, 52, 128, 4, 2);
   int fill = spDuration ? (int)(126UL * pos / spDuration) : 0;
   if (fill > 126) fill = 126;
-  if (fill > 0) oled.drawRBox(1, 55, fill, 2, 1);
+  if (fill > 0) oled.drawRBox(1, 53, fill, 2, 1);
 
   auto fmt = [](uint32_t ms, char* out, size_t n) {
     uint32_t s = ms / 1000;
@@ -3055,17 +2784,10 @@ static void handleSerialLine(const char* line) {
     }
     sanitize(spTitle,  sizeof(spTitle),  doc["t"]  | "");
     sanitize(spArtist, sizeof(spArtist), doc["a"]  | "");
-    const char* h = doc["u"] | "";
     uint32_t key = spTitle[0] ? spTrackHash() : 0;
     if (key != spKey) {
       spKey = key;
       resetTrackExtras();
-    }
-    if (h && *h && strcmp(h, spArtUrl) != 0) {
-      snprintf(spArtUrl, sizeof(spArtUrl), "%s", h);
-      spArtReady   = false;
-      spArtDoneKey = 0;
-      spArtTryAt   = 0;
     }
     const char* err = doc["e"] | "";
     spPlaying  = doc["p"] | false;
@@ -4692,7 +4414,6 @@ static void setupWeb() {
     doc["spotify_duration_ms"]= spDuration;
     doc["spotify_error"]      = spError;
     doc["spotify_src"]        = spFromUsb ? "usb" : "wifi";
-    doc["spotify_cover"]      = spArtReady;
     doc["spotify_lyrics"]     = lrcState == 2 ? lrcCount : 0;
     doc["spotify_lyrics_sync"]= lrcState == 2 && lrcSynced;
     doc["spotify_lyrics_msg"] = lrcState == 3 ? lrcInfo : "";
