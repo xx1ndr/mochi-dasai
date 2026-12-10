@@ -1,68 +1,70 @@
-# APK Android — Mochi Dasai
+# APK Android — Mochi Dasai (native)
 
-APK kecil (WebView wrapper) supaya web mochi bisa dibuka seperti aplikasi:
-tanpa mengetik alamat, satu tekan untuk peta dan kirim lokasi HP.
+Aplikasi **native** (bukan WebView/browser) untuk mengontrol & memantau mochi
+dasai lewat API ESP32. Dibuat tanpa AndroidX/Gradle; UI dari widget Android
+asli bergaya **Pixel OS / Material You**.
 
 - **File:** `android-app/MochiDasai.apk`
 - **Package:** `com.xx1ndr.mochi`
 - **minSdk 23** (Android 6.0), **targetSdk 34**
 - **Izin:** INTERNET, ACCESS_NETWORK_STATE, ACCESS_FINE_LOCATION,
   ACCESS_COARSE_LOCATION
-- **Ukuran:** ± 25 KB
+- **Ukuran:** ± 70 KB
 
-## Kenapa ada tombol "Lokasi"
+Aplikasi ini **tidak** memuat halaman web. Semua data diambil dari JSON
+`/api/status`, dan tombol memanggil endpoint aksi firmware (`/next`, `/feed`,
+`/mood`, `/clear`, `/find`, `/goto`, `/battery`, `/location`, `/notify`).
 
-Browser memblokir `navigator.geolocation` di halaman `http://192.168.x.x`
-(harus HTTPS atau `localhost`). Tombol **Lokasi** di APK mengambil posisi HP
-lewat `LocationManager` Android, lalu mengirimnya langsung ke firmware:
+## Tab
 
-```
-GET http://<alamat-mochi>/location?lat=<lat>&lon=<lon>&src=hp
-```
-
-Firmware menyimpannya di NVS dan memakainya untuk cuaca, peta, dan rute.
-Alternatif lama tetap ada: `bridge\lokasi_hp.bat` (cloudflared) atau isi
-koordinat manual di halaman web.
-
-## Tombol di APK
-
-| Chip | Fungsi |
+| Tab | Isi |
 |---|---|
-| **Alamat** | Ubah/simpan alamat mochi di `SharedPreferences` |
-| **Peta** | Buka `<alamat>/maps` |
-| **Lokasi** | Ambil GPS HP, kirim ke `/location?src=hp` |
-| **Monitor** | Status HP, izin notifikasi, sakelar penerusan notif, muat ulang |
-| **Muat** | Muat ulang halaman |
+| **Beranda** | Jam, tanggal, suasana + layar aktif, cuaca, kartu baterai HP, jaringan, notif, Spotify. Aksi: Layar berikut, Beri makan, Segarkan, Suasana (5 mood), Tampilan (pilih layar OLED 0–11). |
+| **Notif** | Notif terakhir dari mochi + 40 notif terakhir yang diteruskan HP ini. **Hapus di mochi** → `/clear`. |
+| **Navigasi** | Cari tempat (`/find`) → **Kirim ke mochi** (`/goto`). **Navigasi GPS · Google Maps** membuka navigasi turn-by-turn di HP. Bisa tempel **link Google Maps** (koordinat diambil otomatis). |
+| **Monitor** | Baterai, jaringan, status izin notifikasi, sakelar penerusan notif, **Akses notifikasi**, **Alamat mochi**, **Kirim lokasi**. |
 
-APK adalah **agen monitoring HP**:
+## Alamat mochi
 
-- **Baterai + jaringan** — saat dibuka dan tiap 10 menit (hanya kalau level
-  berubah ≥5%, status cas berubah, atau jaringan berubah) mengirim
-  `/battery?level=<0-100>&charging=<0|1>&net=wifi|data|off`.
-  Tidak perlu MacroDroid/Shortcuts.
-- **Notifikasi Android** — `MochiNotifService` (NotificationListenerService)
-  membaca notifikasi baru lalu memanggil
-  `/notify?src=WA&from=<judul>&text=<isi>`. Label `src` dipetakan otomatis:
-  WhatsApp `WA`, Telegram `TG`, Instagram `IG`, lainnya `HP`.
-  Butuh izin **Akses notifikasi** (dibuka dari chip Monitor).
-  Ringkasan grup dan notifikasi layanan latar dilewati; teks dipotong 120
-  karakter; duplikat <3 detik diabaikan.
-
-Firmware menampilkannya di layar **MONITOR HP** (baterai, cas, wifi/data,
-jumlah notif belum dibaca) dan di kartu **monitor HP** pada web.
-
-Alamat default dicoba berurutan saat pertama buka:
+Disimpan di `SharedPreferences` (`base_url`). Default:
 
 1. `http://192.168.1.50/` — WiFi rumah `INDRA`
 2. `http://mochi-01.local/` — mDNS
 3. `http://192.168.4.1/` — hotspot `mochi-dasai`
 
-Kalau alamat tersimpan sendiri (bukan salah satu default), APK tidak
-mencoba alamat lain; tampil halaman bantuan **Tidak bisa terhubung**.
+Ganti kapan saja lewat **Monitor → Alamat mochi**. Baris status di bawah judul
+menampilkan “tersambung · <alamat>” atau “tidak tersambung”.
 
-Baris status di bawah judul menampilkan alamat yang sedang tersambung atau
-pesan gagal. Halaman error bawaan WebView diganti kartu bantuan berwarna
-gelap.
+## Monitoring otomatis
+
+- **Baterai + jaringan** — saat app dibuka dan tiap 10 menit (hanya kalau level
+  berubah ≥5%, status cas berubah, atau jaringan berubah) mengirim
+  `/battery?level=<0-100>&charging=<0|1>&net=wifi|data|off`.
+  Tidak perlu MacroDroid/Shortcuts.
+- **Notifikasi Android** — `MochiNotifService` (NotificationListenerService)
+  membaca notifikasi baru, menyimpan 40 terakhir secara lokal, lalu **POST JSON**
+  `{"src","from","text"}` ke `/notify`. Label `src` otomatis: WhatsApp `WA`,
+  Telegram `TG`, Instagram `IG`, lainnya `HP`. Butuh izin **Akses notifikasi**.
+  Ringkasan grup & notifikasi layanan latar dilewati; teks dipotong 120
+  karakter; duplikat <3 detik diabaikan.
+- **Lokasi** — GPS HP dikirim ke `/location?src=hp`. Diperlukan karena browser
+  memblokir `navigator.geolocation` di `http://192.168.x.x` (butuh HTTPS).
+
+Firmware menampilkannya di layar **MONITOR HP** (baterai, cas, wifi/data,
+jumlah notif belum dibaca).
+
+## Navigasi GPS (Google Maps)
+
+Di tab **Navigasi**:
+
+- Ketik nama tempat → **Cari** (`/find` memakai geocoder di ESP32), lalu
+  **Kirim ke mochi** (`/goto`) untuk rute OSRM + panah kompas di OLED.
+- **Navigasi GPS · Google Maps** membuka aplikasi Google Maps dengan
+  navigasi turn-by-turn (`google.navigation:q=<lat>,<lon>&mode=d`), memakai
+  GPS HP. Fallback ke `geo:` lalu Google Maps web bila app tidak ada.
+- **Tempel link Google Maps** (mis. `https://maps.google.com/.../@-7.65,111.33,...`
+  atau `!3d..!4d..` / `?q=lat,lon`) → koordinat dibaca otomatis dari link.
+- **Lihat peta** membuka `geo:` ke tujuan; **Hentikan** → `/goto?stop=1`.
 
 ## Tampilan
 
@@ -70,12 +72,10 @@ Gaya **Pixel OS / Material You**, tanpa AndroidX:
 
 - latar `#101114`, permukaan `#17181B`, chip `#23252B`;
 - judul besar *Mochi Dasai* + baris status kecil;
-- aksi berupa **chip pil** yang bisa digeser horizontal;
-- WebView di dalam **kartu sudut membulat** (20dp, `clipToOutline`);
-- aksen mengikuti warna sistem `system_accent1_200` di Android 12+, cadangan
-  hijau `#3DDC97`;
-- ikon adaptif (background gelap + cincin/M) dan **monochrome layer** untuk
-  ikon bertema Android 13+.
+- kartu sudut membulat (`GradientDrawable`), chip pil, bottom navigation;
+- aksen mengikuti `system_accent1_200` di Android 12+, cadangan `#3DDC97`;
+- ikon **mochi** (wajah) adaptif + **monochrome layer** untuk ikon bertema
+  Android 13+.
 
 ## Struktur proyek
 
@@ -84,8 +84,8 @@ android-app/
   AndroidManifest.xml
   build_apk.ps1                  # build tanpa Gradle
   res/drawable/ic_launcher.png   # fallback
-  res/drawable/ic_launcher_foreground.png
-  res/drawable/ic_launcher_monochrome.png
+  res/drawable/ic_launcher_foreground.png  # mochi berwarna
+  res/drawable/ic_launcher_monochrome.png  # siluet putih
   res/mipmap-*/ic_launcher.png   # legacy per density
   res/mipmap-anydpi-v26/ic_launcher.xml
   res/values/strings.xml
@@ -95,9 +95,7 @@ android-app/
   MochiDasai.apk                 # hasil build, tidak di-commit
 ```
 
-Tidak ada AndroidX, tidak ada Gradle. UI dibuat dari kode (`LinearLayout`,
-`TextView` chip, `HorizontalScrollView`, `WebView`) dan drawable program
-(`GradientDrawable`, `RippleDrawable`).
+Tidak ada AndroidX, tidak ada Gradle.
 
 ## Build
 
@@ -127,9 +125,8 @@ Hasil: `android-app/MochiDasai.apk`. Verifikasi manual:
 & "$env:LOCALAPPDATA\Android\Sdk\build-tools\36.0.0\apksigner.bat" verify --verbose android-app\MochiDasai.apk
 ```
 
-APK ditandatangani dengan **debug keystore**. Untuk rilis ke Play Store,
-ganti dengan keystore rilis dan naikkan `versionCode` di
-`AndroidManifest.xml`.
+APK ditandatangani dengan **debug keystore**. Untuk Play Store, ganti dengan
+keystore rilis dan naikkan `versionCode` di `AndroidManifest.xml`.
 
 ## Install
 
@@ -152,35 +149,30 @@ adb uninstall com.xx1ndr.mochi
 
 - `android:usesCleartextTraffic="true"` wajib karena firmware memakai HTTP
   biasa di jaringan lokal.
-- `shouldOverrideUrlLoading` membuka host **selain** alamat mochi di aplikasi
-  luar (Google Maps, OSM). Link internal tetap di WebView.
-- Geolocation WebView diizinkan otomatis (`onGeolocationPermissionsShowPrompt`)
-  untuk jaga-jaga kalau nanti dibuka lewat HTTPS.
-- `onReceivedError` main-frame memicu fallback ke alamat default berikutnya;
-  setelah pernah berhasil tersambung (`connected = true`), error hanya
-  ditampilkan di status tanpa berpindah alamat.
-- Config changes (rotasi) ditangani activity sendiri, WebView tidak dimuat
-  ulang.
-- `Back` HP = riwayat WebView.
-- `MochiNotifService` memakai `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE`
-  (permission sistem, bukan izin runtime) dan `android:exported="true"` supaya
-  bisa di-bind SystemUI. Service membaca alamat dari `SharedPreferences` yang
-  sama dengan activity.
-- `<queries>` untuk intent MAIN/LAUNCHER dibutuhkan agar nama aplikasi
-  pengirim notifikasi terbaca di Android 11+ (tanpa `QUERY_ALL_PACKAGES`).
-- Baterai/jaringan hanya ditulis ke NVS kalau berubah, supaya flash tidak
-  cepat aus saat APK melapor tiap 10 menit.
+- API HTTP lewat `HttpURLConnection` di thread latar; hasil JSON di-parse
+  `org.json` lalu diperbarui di UI thread.
+- `/api/status` di-poll tiap 5 detik saat app terbuka.
+- `MochiNotifService` memakai
+  `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE` (permission sistem)
+  dan `android:exported="true"` supaya bisa di-bind SystemUI. Service membaca
+  alamat dari `SharedPreferences` yang sama dengan activity.
+- `<queries>` intent MAIN/LAUNCHER agar nama aplikasi pengirim notifikasi
+  terbaca di Android 11+ (tanpa `QUERY_ALL_PACKAGES`).
+- Baterai/jaringan hanya ditulis ke NVS firmware kalau berubah, supaya flash
+  tidak cepat aus saat app melapor tiap 10 menit.
+- `Back` HP kembali ke tab Beranda lebih dulu, baru keluar.
 
 ## Uji cepat
 
-1. Buka APK saat HP di WiFi `INDRA` → header Pixel, chip, dan halaman mochi
-   muncul di kartu membulat.
-2. Chip **Peta** → `/maps` terbuka, tombol Google Maps membuka aplikasi Maps.
-3. Chip **Lokasi** → izinkan akses lokasi → status "lokasi HP terkirim",
-   cek `http://192.168.1.50/api/status` (`gps.src = "hp"`).
-4. Chip **Monitor** → cek baterai/jaringan, tekan **Akses notifikasi**,
-   aktifkan **Mochi Dasai**.
-5. Kirim pesan WhatsApp/Telegram → layar OLED pindah ke notif, sumber `WA`
-   atau `TG`, web menampilkan unread.
-6. Pindah ke hotspot `mochi-dasai` → **Alamat** → `192.168.4.1` → **Muat**.
-7. Matikan mochi → buka APK → muncul kartu bantuan, bukan error putih.
+1. Buka APK saat HP di WiFi `INDRA` → tab **Beranda** menampilkan jam, cuaca,
+   baterai, jaringan, notif. Status “tersambung · …”.
+2. **Beranda → Layar berikut / Tampilan** → OLED mochi berganti layar.
+3. **Suasana** → pilih *Marah* → mochi berubah mood.
+4. Tab **Navigasi** → ketik tempat → **Cari** → **Kirim ke mochi** → OLED
+   menampilkan rute. Tekan **Navigasi GPS · Google Maps** → Google Maps
+   turn-by-turn terbuka.
+5. Tempel link Google Maps ke kolom → **Cari** → koordinat muncul.
+6. Tab **Notif** → kirim pesan WhatsApp/Telegram → notif masuk (OLED pindah,
+   daftar di app bertambah). **Hapus di mochi** membersihkan.
+7. Tab **Monitor** → **Akses notifikasi** → aktifkan **Mochi Dasai**;
+   **Alamat mochi** → `192.168.4.1` saat pakai hotspot.

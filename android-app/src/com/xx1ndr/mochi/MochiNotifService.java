@@ -62,7 +62,37 @@ public class MochiNotifService extends NotificationListenerService {
     lastKey = key;
     lastAt = now;
 
+    saveRecent(sp, appTag(pkg), from, body);
     send(baseUrl(sp) + "notify", appTag(pkg), from, body);
+  }
+
+  /** Simpan 40 notifikasi terakhir (dipakai tab Notif di app). */
+  private void saveRecent(SharedPreferences sp, String src, String from, String text) {
+    try {
+      String clean = (from + "\u001F" + text).replace('\n', ' ').replace('\u001F', ' ');
+      String key = src + "\u001F" + clean;
+      String old = sp.getString("recent_notifs", "");
+      String[] rows = (old == null || old.length() == 0) ? new String[0] : old.split("\n");
+      StringBuilder b = new StringBuilder();
+      int keep = 0;
+      // buang duplikat paling baru lalu sisipkan yang baru di akhir
+      for (int i = 0; i < rows.length; ++i) {
+        if (rows[i].equals(key)) continue;
+        b.append(rows[i]).append('\n');
+        keep++;
+      }
+      b.append(key);
+      // batasi ~40 baris
+      String[] all = b.toString().split("\n");
+      if (all.length > 40) {
+        StringBuilder t = new StringBuilder();
+        for (int i = all.length - 40; i < all.length; ++i) t.append(all[i]).append('\n');
+        sp.edit().putString("recent_notifs", t.toString().trim()).apply();
+      } else {
+        sp.edit().putString("recent_notifs", b.toString()).apply();
+      }
+    } catch (Exception ignored) {
+    }
   }
 
   private String baseUrl(SharedPreferences sp) {

@@ -383,44 +383,48 @@ Data terakhir disimpan di NVS, jadi tetap tampil setelah reboot (ditandai
 
 ### Aplikasi Android (APK)
 
-APK **Mochi Dasai** membungkus web mochi jadi aplikasi, jadi tidak perlu buka
-browser dan mengetik alamat tiap kali.
+APK **Mochi Dasai** adalah aplikasi **native** (bukan WebView/browser) yang
+mengontrol dan memantau mochi lewat API ESP32. UI-nya dibuat dari widget
+Android asli dengan gaya **Pixel OS / Material You**.
 
 | | |
 |---|---|
 | File | `android-app/MochiDasai.apk` |
 | Package | `com.xx1ndr.mochi` |
-| Ukuran | ± 65 KB |
+| Ukuran | ± 70 KB |
 | Android | 6.0+ (minSdk 23), target 34 |
-| Tampilan | gelap ala **Pixel OS / Material You** (judul besar, chip pil, kartu membulat, ikon adaptif) |
+| Tampilan | gelap ala **Pixel OS / Material You** (kartu membulat, chip pil, ikon adaptif + monochrome) |
+| Arsitektur | native, tanpa WebView; bicara langsung ke `/api/status` + endpoint aksi |
 
-Fitur:
+Tab:
 
-- **Alamat** — simpan alamat mochi (tersimpan di HP). Contoh:
-  `192.168.1.50` (WiFi rumah), `192.168.4.1` (hotspot `mochi-dasai`),
-  atau `mochi-01.local`.
-- **Otomatis cari alamat** — saat pertama buka, APK mencoba
-  `192.168.1.50` → `mochi-01.local` → `192.168.4.1` sampai satu berhasil.
-- **Peta** — langsung membuka `/maps` (peta + tombol Google Maps).
-- **Lokasi** — mengirim GPS HP ke `/location?lat=...&lon=...&src=hp`.
-  Ini pengganti `navigator.geolocation` yang diblokir browser di `http://`
-  (lihat catatan HTTPS di atas), jadi cuaca & navigasi tetap ikut posisi HP.
-- **Muat** — memuat ulang halaman.
-- **Monitor** — status HP (baterai, cas, jaringan), tombol **Akses notifikasi**,
-  dan sakelar **Teruskan notifikasi ke mochi**. APK mengirim
-  `/battery?level=...&charging=...&net=wifi|data|off` saat dibuka dan tiap
-  10 menit kalau ada perubahan. Layar OLED berubah jadi **MONITOR HP**.
-- **Notifikasi Android otomatis** — setelah izin *Akses notifikasi* diberikan,
-  notifikasi WhatsApp/Telegram/Instagram/dll diteruskan ke `/notify` dengan
-  label `WA`, `TG`, `IG`, atau `HP`. Tidak perlu MacroDroid; hanya notifikasi
-  baru yang dikirim (bukan yang lama), ringkasan grup dilewati.
-- Link ke Google Maps/OpenStreetMap dibuka di aplikasi browser/maps, bukan
-  di dalam WebView. Tombol *Back* HP kembali ke halaman sebelumnya.
+- **Beranda** — jam, tanggal, suasana & layar aktif, cuaca, kartu baterai HP,
+  jaringan HP, jumlah notif, Spotify. Aksi cepat: **Layar berikut**, **Beri
+  makan**, **Segarkan**, **Suasana** (5 mood), **Tampilan** (pilih layar OLED).
+- **Notif** — notifikasi terakhir dari mochi + 40 notifikasi terakhir yang
+  diteruskan HP ini. Tombol **Hapus di mochi** memanggil `/clear`.
+- **Navigasi** — cari tempat (`/find`) lalu **Kirim ke mochi** (`/goto`, rute
+  OSRM + panah kompas). Tombol **Navigasi GPS · Google Maps** membuka navigasi
+  turn-by-turn Google Maps di HP. Bisa juga **tempel link Google Maps**
+  (mis. `.../@-7.65,111.33,...`) — koordinat diambil otomatis.
+- **Monitor** — baterai, jaringan, status izin notifikasi, sakelar penerusan
+  notif, **Akses notifikasi**, **Alamat mochi** (ganti IP/hotspot), **Kirim
+  lokasi** (GPS HP ke `/location?src=hp`).
 
-Memberi izin notifikasi: buka chip **Monitor** → **Akses notifikasi** →
-aktifkan **Mochi Dasai** di daftar → kembali. Kalau tidak muncul di daftar,
-buka **Setelan → Notifikasi → Akses notifikasi**. Di HP tertentu menu ini ada
-di **Setelan → Aplikasi → Akses khusus → Akses notifikasi**.
+Fitur otomatis:
+
+- **Baterai + jaringan** — dikirim ke `/battery?level=...&charging=...&net=wifi|data|off`
+  saat app dibuka dan tiap 10 menit bila berubah. Layar OLED jadi **MONITOR HP**.
+- **Notifikasi Android** — setelah izin **Akses notifikasi**, notifikasi
+  WhatsApp/Telegram/Instagram/dll diteruskan ke `/notify` (label `WA`, `TG`,
+  `IG`, `HP`). Hanya notifikasi baru, ringkasan grup dilewati.
+- **Lokasi** — GPS HP dikirim ke `/location?src=hp`, jadi cuaca & navigasi
+  ikut posisi HP tanpa perlu HTTPS tunnel.
+
+Memberi izin notifikasi: tab **Monitor** → **Akses notifikasi** → aktifkan
+**Mochi Dasai** → kembali. Kalau tidak muncul, buka **Setelan → Notifikasi →
+Akses notifikasi** (di sebagian HP: **Setelan → Aplikasi → Akses khusus →
+Akses notifikasi**).
 
 Cara pasang:
 
@@ -448,10 +452,10 @@ Catatan:
 
 - HP dan mochi harus di jaringan yang sama. Kalau baru menyalakan mochi,
   tunggu 15–20 detik sampai WiFi-nya siap.
-- Kalau pindah antara WiFi rumah dan hotspot, ganti alamat lewat tombol
-  **Alamat** (APK tidak selalu bisa menebak).
-- APK ini hanya jendela ke web mochi; semua fitur (notif, Spotify, lirik,
-  jadwal, peta) tetap diproses di ESP32.
+- Ganti alamat lewat tab **Monitor → Alamat mochi** saat pindah antara WiFi
+  rumah (`192.168.1.50`) dan hotspot (`192.168.4.1`).
+- Semua fitur berat (notif, Spotify, lirik, jadwal, rute OSRM) tetap diproses
+  di ESP32; APK hanya menampilkan dan mengirim perintah.
 
 ---
 
