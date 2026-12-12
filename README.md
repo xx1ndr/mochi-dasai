@@ -234,6 +234,27 @@ memakai `configTzTime(TZ_STRING, ...)`, bukan `configTime(0,0,...)` — yang
 terakhir diam-diam mengubah TZ jadi UTC sehingga jam tampil 7 jam lebih awal
 (dulu terjadi setelah tombol **Refresh** / sinkron ulang tiap jam).
 
+### Mode offline penuh (tanpa internet / tanpa kuota)
+
+Mochi tetap bisa dibuka dan dikontrol tanpa router dan tanpa kuota:
+
+- ESP32 selalu memancarkan hotspot **`mochi-dasai`** (`192.168.4.1`).
+- Firmware menjalankan **DNS captive portal**: semua nama domain dijawab
+  `192.168.4.1`. HP biasanya langsung menampilkan notifikasi **Masuk ke
+  jaringan / Sign in**; tap untuk membuka halaman kontrol. Kalau tidak muncul,
+  buka browser ke `http://192.168.4.1/`.
+- Saat HP bilang "WiFi ini tidak punya internet", pilih **Tetap sambung /
+  Stay connected**. Data seluler (kalau ada) tetap dipakai untuk internet;
+  aplikasi mochi memaksa request lokal lewat WiFi.
+- Yang jalan **100% lokal**: halaman web, OLED, jam dari HP, menu/mood/makan,
+  notifikasi dari APK, monitor baterai, dan navigasi **panah kompas** ke tujuan.
+- Yang butuh internet: Spotify, Telegram, cuaca, pencarian nama tempat, dan
+  rute OSRM. Tanpa internet bagian itu dilewati dan tidak mengganggu web/OLED.
+- APK otomatis mencoba alamat terakhir, lalu hotspot `192.168.4.1`, lalu
+  `mochi-01.local`; alamat yang berhasil disimpan untuk lain kali.
+- Navigasi Google Maps turn-by-turn tetap butuh **peta offline** yang sudah
+  diunduh di aplikasi Google Maps. Tanpa peta offline, pakai panah kompas.
+
 ### Kenapa cuaca butuh WiFi/internet
 
 Cuaca diambil dari API **Open-Meteo**, jadi ESP32 butuh koneksi internet.
@@ -446,6 +467,13 @@ powershell -ExecutionPolicy Bypass -File android-app\build_apk.ps1
 Script memakai `aapt2`, `javac`, `d8`, `zipalign`, dan `apksigner` dari Android
 SDK, serta otomatis membuat `%USERPROFILE%\.android\debug.keystore` bila belum
 ada. Detail ada di [`docs/ANDROID_APP.md`](docs/ANDROID_APP.md).
+
+**Mode offline APK:** saat HP tersambung ke hotspot `mochi-dasai` (tanpa
+internet), APK mendeteksi SSID lalu langsung memakai `192.168.4.1`. Semua
+request ke alamat lokal dipaksa lewat jaringan WiFi, jadi tidak salah diarahkan
+ke data seluler. Tab **Monitor** punya tombol **Setelan WiFi / hotspot mochi**
+dan menampilkan SSID + status internet. Navigasi tanpa internet otomatis
+memakai panah kompas (`/goto?...&nogeo=1`).
 
 Catatan:
 

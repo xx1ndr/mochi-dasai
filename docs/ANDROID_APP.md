@@ -7,8 +7,8 @@ asli bergaya **Pixel OS / Material You**.
 - **File:** `android-app/MochiDasai.apk`
 - **Package:** `com.xx1ndr.mochi`
 - **minSdk 23** (Android 6.0), **targetSdk 34**
-- **Izin:** INTERNET, ACCESS_NETWORK_STATE, ACCESS_FINE_LOCATION,
-  ACCESS_COARSE_LOCATION
+- **Izin:** INTERNET, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE,
+  ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION
 - **Ukuran:** ± 70 KB
 
 Aplikasi ini **tidak** memuat halaman web. Semua data diambil dari JSON
@@ -34,6 +34,27 @@ Disimpan di `SharedPreferences` (`base_url`). Default:
 
 Ganti kapan saja lewat **Monitor → Alamat mochi**. Baris status di bawah judul
 menampilkan “tersambung · <alamat>” atau “tidak tersambung”.
+
+## Mode offline (tanpa kuota)
+
+- **Deteksi hotspot:** kalau SSID HP berawalan `mochi`, APK mencoba
+  `http://192.168.4.1/` lebih dulu supaya tidak menunggu IP rumah timeout.
+- **Urutan alamat:** alamat terakhir yang berhasil, hotspot `192.168.4.1`,
+  IP rumah `192.168.1.50`, lalu `mochi-01.local`. Alamat yang berhasil
+  disimpan otomatis ke `base_url`.
+- **Paksa lewat WiFi:** request ke alamat lokal memakai
+  `Network.openConnection()` pada jaringan WiFi. Ini penting karena Android
+  sering menganggap hotspot tanpa internet sebagai "offline" lalu mengarahkan
+  trafik ke data seluler.
+- **Captive portal:** firmware menjalankan DNS catch-all, jadi semua domain
+  dijawab `192.168.4.1` dan HP biasanya langsung menampilkan **Masuk ke
+  jaringan / Sign in**. Pilih **Tetap sambung / Stay connected**.
+- **Tanpa internet tetap jalan:** kontrol OLED, menu/mood/makan, jam dari HP,
+  notifikasi, monitor baterai, dan navigasi **panah kompas** (`/goto?...&nogeo=1`).
+- **Butuh internet:** Spotify, Telegram, cuaca, pencarian nama tempat, rute
+  OSRM, dan Google Maps turn-by-turn (kecuali peta offline sudah diunduh).
+- **Tab Monitor:** ada tombol **Setelan WiFi / hotspot mochi** serta baris
+  WiFi dan status internet.
 
 ## Monitoring otomatis
 

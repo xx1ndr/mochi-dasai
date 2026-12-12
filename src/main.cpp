@@ -19,6 +19,7 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>         // captive portal: semua domain -> IP hotspot
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -43,6 +44,8 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, PIN_SCL, PIN_SDA
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, PIN_SCL, PIN_SDA);
 #endif
 WebServer      web(80);
+DNSServer      dns;            // DNS catch-all supaya HP langsung membuka mochi
+static bool    dnsOk = false;
 WiFiClient     mqttNet;
 PubSubClient   mqtt(mqttNet);
 
@@ -1561,13 +1564,17 @@ static void networkPollingTask(void*) {
   tls.setConnectionTimeout(5000);    // batas recv/send socket (anti-hang)
 
   for (;;) {
-    telegramTask(tls);
-    spotifyTask(tls);
-    lyricsTask(tls);
+    // Tanpa router/internet, jangan buang waktu & radio untuk TLS. Webserver,
+    // hotspot, OLED, dan navigasi kompas tetap jalan penuh secara lokal.
+    if (WiFi.status() == WL_CONNECTED) {
+      telegramTask(tls);
+      spotifyTask(tls);
+      lyricsTask(tls);
 #if AUTO_IP_GEO
-    geoIpTask();      // dipindah dari loop(): HTTP bisa memblokir ~7 detik
+      geoIpTask();      // dipindah dari loop(): HTTP bisa memblokir ~7 detik
 #endif
-    weatherTask();    // sama; kalau di loop(), halaman web ikut tersendat
+      weatherTask();    // sama; kalau di loop(), halaman web ikut tersendat
+    }
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
@@ -3813,9 +3820,11 @@ static void setupWeb() {
 
   // HP (iOS/Android) suka membuka halaman "login WiFi" sendiri. Semua
   // permintaan asing kita arahkan ke halaman kontrol supaya popup muncul.
+  // Alamat tujuan memakai IP antarmuka yang dipakai request ini: hotspot
+  // 192.168.4.1 untuk klien AP, atau IP LAN kalau dibuka dari router.
   web.onNotFound([]() {
-    String host = web.hostHeader();
-    if (host.length() == 0) host = "192.168.4.1";
+    String host = web.client().localIP().toString();
+    if (host == "0.0.0.0" || host.length() == 0) host = "192.168.4.1";
     web.sendHeader("Location", "http://" + host + "/", true);
     web.send(302, "text/plain", "");
   });
@@ -4457,7 +4466,6 @@ static void setupWeb() {
     web.send(200, "application/json", out);
   });
 
-  web.onNotFound([]() { web.send(404, "text/plain", "404"); });
   web.begin();
 }
 
@@ -4620,6 +4628,14 @@ void setup() {
                 WiFi.softAPIP().toString().c_str());
   if (!apOk) Serial.println("[ap] GAGAL bikin hotspot!");
 
+  // DNS catch-all: domain apa pun dijawab IP hotspot. Ini yang membuat HP
+  // menampilkan "Masuk ke jaringan" lalu membuka halaman mochi walau tidak
+  // ada internet sama sekali (tanpa kuota / tanpa router).
+  dnsOk = dns.start(53, "*", WiFi.softAPIP());
+  Serial.printf("[dns] captive portal %s -> %s\n",
+                dnsOk ? "aktif" : "gagal",
+                WiFi.softAPIP().toString().c_str());
+
   // ukur kecepatan kirim 1 frame penuh ke OLED (penting buat fps)
   {
     uint32_t t0 = micros();
@@ -4696,6 +4712,7 @@ void loop() {
   // geoIpTask/weatherTask sudah dipindah ke networkPollingTask supaya fetch
   // HTTPS tidak memblokir loop() dan halaman web tetap cepat.
   web.handleClient();
+  if (dnsOk) dns.processNextRequest();
 
   static bool radioReady = false;
   if (!radioReady) {
@@ -4746,6 +4763,7 @@ void loop() {
         // Daya sudah diatur saat boot. Jangan panggil esp_wifi_set_max_tx_power()
         // di sini: saat STA sedang connecting ESP-IDF menolak dan error.
         Serial.printf("[ap] ulang softAP=%d ch%d\n", (int)apOk, WiFi.channel());
+        dnsOk = apOk && dns.start(53, "*", WiFi.softAPIP());
       }
     }
   }

@@ -21,9 +21,11 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
+import android.net.DhcpInfo;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -54,6 +56,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -94,7 +97,7 @@ public class MainActivity extends Activity {
       "notif", "spotify", "lirik", "sistem", "monitor hp", "menu", "ubah mood", "makan"};
 
   private int accent = ACCENT;
-  private String baseUrl = DEFAULTS[0];
+  private volatile String baseUrl = DEFAULTS[0];
 
   // Navigasi tab.
   private FrameLayout pages;
@@ -134,9 +137,12 @@ public class MainActivity extends Activity {
   private boolean lastBattChg = false;
   private String lastNet = "off";
   private boolean alive = false;
+  private boolean statusInFlight = false;
+  private long lastClockSyncTry = 0;
 
   private final Runnable pollTick = new Runnable() {
     @Override public void run() {
+      if (!alive) return;
       refreshStatus();
       pollHandler.postDelayed(this, 5000);
     }
@@ -424,7 +430,8 @@ public class MainActivity extends Activity {
     box.addView(pageTitle("Navigasi"));
 
     TextView p = text("Cari tempat, lalu kirim rute ke layar mochi. Tombol Google Maps "
-        + "memakai GPS HP untuk navigasi turn-by-turn.", 13, MUTED);
+        + "memakai GPS HP untuk navigasi turn-by-turn. Tanpa internet, mochi "
+        + "otomatis memakai panah kompas ke tujuan.", 13, MUTED);
     p.setPadding(0, dp(4), 0, dp(14));
     box.addView(p);
 
@@ -489,7 +496,7 @@ public class MainActivity extends Activity {
 
     box.addView(pageTitle("Monitor HP"));
 
-    monInfo = text("Baterai: -\nJaringan: -\nAkses notifikasi: -", 14, TEXT);
+    monInfo = text("Baterai: -\nWiFi: -\nJaringan: -\nInternet: -\nAkses notifikasi: -", 14, TEXT);
     monInfo.setLineSpacing(dp(4), 1f);
     monInfo.setPadding(dp(16), dp(16), dp(16), dp(16));
     monInfo.setBackground(cardBg(18));
@@ -541,6 +548,14 @@ public class MainActivity extends Activity {
       @Override public void onClick(View v) { refreshStatus(); }
     }), weight());
     box.addView(row2);
+
+    TextView wifiBtn = button("Setelan WiFi / hotspot mochi", new View.OnClickListener() {
+      @Override public void onClick(View v) { openWifiSettings(); }
+    });
+    LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    wlp.topMargin = dp(10);
+    box.addView(wifiBtn, wlp);
 
     TextView ver = text("Mochi Dasai Â· native Â· ESP32-C3", 11, MUTED);
     ver.setPadding(0, dp(20), 0, 0);
@@ -694,14 +709,20 @@ public class MainActivity extends Activity {
   // ---------- status ----------
 
   private void refreshStatus() {
+    // Tanpa internet/board mati, fetchAny bisa butuh beberapa detik. Jangan
+    // menumpuk thread poll tiap 5 detik saat request sebelumnya belum selesai.
+    if (statusInFlight) return;
+    statusInFlight = true;
     apiGet("api/status", new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
+        statusInFlight = false;
         if (!ok || o == null) {
           statusLine.setText("â— tidak tersambung Â· " + baseUrl);
           return;
         }
         statusLine.setText("â— tersambung Â· " + baseUrl);
         applyStatus(o);
+        syncClockIfNeeded(o);
       }
     });
   }
@@ -771,6 +792,23 @@ public class MainActivity extends Activity {
     updateMonitor();
   }
 
+  /**
+   * Kirim jam HP ke ESP32 kalau jam board masih kosong atau beda >2 menit.
+   * Ini yang membuat jam tetap benar saat offline (tanpa NTP/browser).
+   */
+  private void syncClockIfNeeded(JSONObject s) {
+    long now = System.currentTimeMillis() / 1000L;
+    if (now < 1700000000L) return;
+    long esp = s.optLong("epoch", 0);
+    if (esp > 1700000000L && Math.abs(esp - now) < 120) return;
+    long t = System.currentTimeMillis();
+    if (t - lastClockSyncTry < 60000) return;
+    lastClockSyncTry = t;
+    apiGet("time?epoch=" + now, new ApiCb() {
+      @Override public void done(boolean ok, JSONObject o, String raw) { }
+    });
+  }
+
   private String fmtDist(double m) {
     if (m >= 1000) return String.format(Locale.US, "%.1f km", m / 1000.0);
     return String.format(Locale.US, "%.0f m", m);
@@ -781,7 +819,9 @@ public class MainActivity extends Activity {
     String net = currentNet();
     monInfo.setText("Baterai: " + (lastBattLevel < 0 ? "-"
         : (lastBattLevel + "%" + (lastBattChg ? " (mengisi)" : "")))
+        + "\nWiFi: " + wifiSsid() + (isMochiHotspot() ? " (hotspot mochi)" : "")
         + "\nJaringan: " + net
+        + "\nInternet: " + (hasInternet() ? "ada" : "tidak ada (offline)")
         + "\nAkses notifikasi: " + (notifAccessEnabled() ? "aktif" : "belum aktif"));
     if (monToggle != null)
       monToggle.setChecked(getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -1095,30 +1135,13 @@ public class MainActivity extends Activity {
     }
   }
 
-  /** Cari koordinat lewat geocoder ESP32 (/find). */
+  /** Cari koordinat lewat geocoder ESP32 (/find), dengan fallback hotspot. */
   private double[] findOnMochi(String q) {
-    HttpURLConnection c = null;
-    try {
-      String url = normalizeBase(baseUrl) + "find?q=" + enc(q);
-      c = (HttpURLConnection) new URL(url).openConnection();
-      c.setConnectTimeout(7000);
-      c.setReadTimeout(9000);
-      int code = c.getResponseCode();
-      if (code < 200 || code >= 300) return null;
-      BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
-      StringBuilder b = new StringBuilder();
-      String line;
-      while ((line = r.readLine()) != null) b.append(line);
-      r.close();
-      JSONObject o = new JSONObject(b.toString());
-      if (o.optBoolean("ok", false)) {
-        double la = o.optDouble("lat", Double.NaN);
-        double lo = o.optDouble("lon", Double.NaN);
-        if (!Double.isNaN(la) && !Double.isNaN(lo)) return new double[]{la, lo};
-      }
-    } catch (Exception ignored) {
-    } finally {
-      if (c != null) c.disconnect();
+    Fetch f = fetchAny("find?q=" + enc(q), 6000, 8000);
+    if (f.ok && f.json != null && f.json.optBoolean("ok", false)) {
+      double la = f.json.optDouble("lat", Double.NaN);
+      double lo = f.json.optDouble("lon", Double.NaN);
+      if (!Double.isNaN(la) && !Double.isNaN(lo)) return new double[]{la, lo};
     }
     return null;
   }
@@ -1130,6 +1153,10 @@ public class MainActivity extends Activity {
    */
   private void startGoogleNavigation() {
     String typed = destInput.getText().toString().trim();
+    if (!hasInternet()) {
+      Toast.makeText(this, "Tanpa internet: peta offline Google Maps harus sudah diunduh",
+          Toast.LENGTH_LONG).show();
+    }
 
     // Kalau yang ditempel link Maps tapi belum tekan "Cari", ekstrak koordinat.
     if ((Double.isNaN(foundLat) || Double.isNaN(foundLon)) && typed.length() > 0) {
@@ -1204,8 +1231,11 @@ public class MainActivity extends Activity {
       Toast.makeText(this, "Cari tempat dulu", Toast.LENGTH_SHORT).show();
       return;
     }
-    navStatus.setText("menghitung rute...");
-    apiGet("goto?lat=" + foundLat + "&lon=" + foundLon, new ApiCb() {
+    final boolean offline = !hasInternet();
+    navStatus.setText(offline ? "mode offline: panah kompas..." : "menghitung rute...");
+    String path = "goto?lat=" + foundLat + "&lon=" + foundLon
+        + (offline ? "&nogeo=1" : "");
+    apiGet(path, new ApiCb() {
       @Override public void done(boolean ok, JSONObject o, String raw) {
         if (!ok || o == null) {
           navStatus.setText("gagal Â· tidak tersambung");
@@ -1246,41 +1276,191 @@ public class MainActivity extends Activity {
   }
 
   private void apiGet(final String path, final ApiCb cb) {
-    final String url = normalizeBase(baseUrl) + path;
     new Thread(new Runnable() {
       @Override public void run() {
-        boolean ok = false;
-        JSONObject obj = null;
-        String raw = null;
-        HttpURLConnection c = null;
-        try {
-          c = (HttpURLConnection) new URL(url).openConnection();
-          c.setConnectTimeout(5000);
-          c.setReadTimeout(6000);
-          c.setRequestMethod("GET");
-          int code = c.getResponseCode();
-          if (code >= 200 && code < 300) {
-            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
-            StringBuilder b = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) b.append(line);
-            r.close();
-            raw = b.toString();
-            if (raw.length() > 0 && raw.charAt(0) == '{') obj = new JSONObject(raw);
-            ok = true;
-          }
-        } catch (Exception ignored) {
-        } finally {
-          if (c != null) c.disconnect();
-        }
-        final boolean fok = ok;
-        final JSONObject fobj = obj;
-        final String fraw = raw;
+        Fetch f = fetchAny(path, 4000, 5000);
+        final boolean fok = f.ok;
+        final JSONObject fobj = f.json;
+        final String fraw = f.raw;
         ui.post(new Runnable() {
           @Override public void run() { cb.done(fok, fobj, fraw); }
         });
       }
     }).start();
+  }
+
+  private static final class Fetch {
+    boolean ok;
+    String raw;
+    JSONObject json;
+  }
+
+  /**
+   * Coba semua alamat yang mungkin, mulai dari yang terakhir berhasil.
+   * Kalau hotspot mochi terdeteksi dari SSID, 192.168.4.1 dicoba lebih dulu
+   * supaya mode tanpa internet tetap instan (tidak menunggu IP rumah timeout).
+   */
+  private Fetch fetchAny(String path, int connectMs, int readMs) {
+    String primary = normalizeBase(baseUrl);
+    String[] order = candidateBases(primary);
+    for (int i = 0; i < order.length; ++i) {
+      String base = order[i];
+      int cm = (i == 0) ? connectMs : Math.min(connectMs, 2200);
+      int rm = (i == 0) ? readMs : Math.min(readMs, 3200);
+      Fetch f = fetchJson(base + path, cm, rm);
+      if (f.ok) {
+        if (!base.equals(primary)) {
+          baseUrl = base;
+          getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+              .putString(KEY_URL, base).apply();
+        }
+        return f;
+      }
+    }
+    return new Fetch();
+  }
+
+  private String[] candidateBases(String primary) {
+    ArrayList<String> out = new ArrayList<String>();
+    boolean hotspot = isMochiHotspot();
+    if (hotspot) addBase(out, DEFAULTS[2]);
+    addBase(out, primary);
+    if (!hotspot) addBase(out, DEFAULTS[0]);
+    addBase(out, DEFAULTS[2]);
+    addBase(out, DEFAULTS[1]);
+    return out.toArray(new String[0]);
+  }
+
+  private static void addBase(ArrayList<String> out, String b) {
+    if (b == null || b.length() == 0) return;
+    String n = b.endsWith("/") ? b : b + "/";
+    if (!out.contains(n)) out.add(n);
+  }
+
+  /** SSID hotspot mochi (butuh izin lokasi di Android 8+; kalau tidak ada, "-"). */
+  @SuppressWarnings("deprecation")
+  private String wifiSsid() {
+    try {
+      WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+      if (wm == null) return "-";
+      String ssid = wm.getConnectionInfo().getSSID();
+      if (ssid == null) return "-";
+      ssid = ssid.replace("\"", "").trim();
+      if (ssid.length() == 0 || ssid.equals("<unknown ssid>")) return "-";
+      return ssid;
+    } catch (Exception e) {
+      return "-";
+    }
+  }
+
+  private boolean isMochiHotspot() {
+    if (wifiSsid().toLowerCase(Locale.US).startsWith("mochi")) return true;
+    // Cadangan tanpa izin lokasi: gateway hotspot mochi selalu 192.168.4.1.
+    try {
+      WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+      DhcpInfo dh = wm == null ? null : wm.getDhcpInfo();
+      if (dh != null && dh.gateway != 0 && intToIp(dh.gateway).equals("192.168.4.1")) {
+        return true;
+      }
+    } catch (Exception ignored) {
+    }
+    return false;
+  }
+
+  private static String intToIp(int i) {
+    return (i & 0xFF) + "." + ((i >> 8) & 0xFF) + "." + ((i >> 16) & 0xFF)
+        + "." + ((i >> 24) & 0xFF);
+  }
+
+  /** Ada internet sungguhan? Hotspot mochi tanpa kuota akan false. */
+  private boolean hasInternet() {
+    if (Build.VERSION.SDK_INT < 23) return true;
+    try {
+      ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+      if (cm == null) return false;
+      Network n = cm.getActiveNetwork();
+      if (n == null) return false;
+      NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+      return nc != null
+          && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+          && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private Fetch fetchJson(String url, int connectMs, int readMs) {
+    Fetch f = new Fetch();
+    HttpURLConnection c = null;
+    try {
+      c = openHttp(url);
+      c.setConnectTimeout(connectMs);
+      c.setReadTimeout(readMs);
+      c.setRequestMethod("GET");
+      int code = c.getResponseCode();
+      if (code >= 200 && code < 300) {
+        BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+        StringBuilder b = new StringBuilder();
+        String line;
+        while ((line = r.readLine()) != null) b.append(line);
+        r.close();
+        f.raw = b.toString();
+        if (f.raw.length() > 0 && f.raw.charAt(0) == '{') f.json = new JSONObject(f.raw);
+        f.ok = true;
+      }
+    } catch (Exception ignored) {
+    } finally {
+      if (c != null) c.disconnect();
+    }
+    return f;
+  }
+
+  /**
+   * Buka koneksi ke mochi. Alamat lokal (hotspot/IP rumah/.local) dipaksa lewat
+   * jaringan WiFi, supaya tetap tembus saat HP sedang memakai data seluler —
+   * WiFi mochi tanpa internet sering dianggap "offline" oleh Android sehingga
+   * request bisa salah diarahkan ke data seluler.
+   */
+  private HttpURLConnection openHttp(String url) throws Exception {
+    URL u = new URL(url);
+    if (isLocalHost(u.getHost())) {
+      Network wifi = wifiNetwork();
+      if (wifi != null) return (HttpURLConnection) wifi.openConnection(u);
+    }
+    return (HttpURLConnection) u.openConnection();
+  }
+
+  private Network wifiNetwork() {
+    if (Build.VERSION.SDK_INT < 23) return null;
+    try {
+      ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+      if (cm == null) return null;
+      for (Network n : cm.getAllNetworks()) {
+        NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+        if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return n;
+      }
+    } catch (Exception ignored) {
+    }
+    return null;
+  }
+
+  private static boolean isLocalHost(String host) {
+    if (host == null) return false;
+    String h = host.toLowerCase(Locale.US);
+    if (h.equals("localhost") || h.endsWith(".local")) return true;
+    if (h.startsWith("192.168.") || h.startsWith("10.")) return true;
+    if (h.startsWith("169.254.")) return true;
+    if (h.startsWith("172.")) {
+      int dot = h.indexOf('.', 4);
+      if (dot > 4) {
+        try {
+          int n = Integer.parseInt(h.substring(4, dot));
+          if (n >= 16 && n <= 31) return true;
+        } catch (Exception ignored) {
+        }
+      }
+    }
+    return false;
   }
 
   // ---------- baterai / jaringan ----------
@@ -1314,22 +1494,15 @@ public class MainActivity extends Activity {
     lastBattChg = chg;
     lastNet = net;
 
-    final String url = normalizeBase(baseUrl) + "battery?level=" + lvl
+    final String path = "battery?level=" + lvl
         + "&charging=" + (chg ? "1" : "0") + "&net=" + net;
-    ping(url);
+    ping(path);
   }
 
-  private void ping(final String url) {
+  private void ping(final String path) {
     new Thread(new Runnable() {
       @Override public void run() {
-        HttpURLConnection c = null;
-        try {
-          c = (HttpURLConnection) new URL(url).openConnection();
-          c.setConnectTimeout(4000);
-          c.setReadTimeout(4000);
-          c.getResponseCode();
-        } catch (Exception ignored) {
-        } finally { if (c != null) c.disconnect(); }
+        fetchAny(path, 4000, 4000);
       }
     }).start();
   }
@@ -1434,19 +1607,12 @@ public class MainActivity extends Activity {
   }
 
   private void postLocation(final Location l) {
-    final String url = normalizeBase(baseUrl) + "location?lat="
+    final String path = "location?lat="
         + l.getLatitude() + "&lon=" + l.getLongitude() + "&src=hp";
     new Thread(new Runnable() {
       @Override public void run() {
-        int code = -1;
-        try {
-          HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-          c.setConnectTimeout(6000);
-          c.setReadTimeout(6000);
-          code = c.getResponseCode();
-          c.disconnect();
-        } catch (Exception ignored) {
-        }
+        Fetch f = fetchAny(path, 6000, 6000);
+        final int code = f.ok ? 200 : -1;
         final int fcode = code;
         ui.post(new Runnable() {
           @Override public void run() {
@@ -1482,6 +1648,24 @@ public class MainActivity extends Activity {
     } catch (Exception e) {
       Toast.makeText(this, "Buka Setelan > Notifikasi > Akses notifikasi",
           Toast.LENGTH_LONG).show();
+    }
+  }
+
+  private void openWifiSettings() {
+    Toast.makeText(this, "Pilih \"mochi-dasai\", lalu pilih Tetap sambung / Stay connected",
+        Toast.LENGTH_LONG).show();
+    try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+      } else {
+        startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+      }
+    } catch (Exception e) {
+      try {
+        startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+      } catch (Exception ignored) {
+        Toast.makeText(this, "Buka Setelan > WiFi > mochi-dasai", Toast.LENGTH_LONG).show();
+      }
     }
   }
 
