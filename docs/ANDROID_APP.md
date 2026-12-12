@@ -135,6 +135,7 @@ Gaya **Pixel OS / Material You**, tanpa AndroidX:
 android-app/
   AndroidManifest.xml
   build_apk.ps1                  # build tanpa Gradle
+  make_icon.ps1                  # gambar ulang semua ikon (GDI+, tanpa alat desain)
   res/drawable/ic_launcher.png   # fallback
   res/drawable/ic_launcher_foreground.png  # mochi berwarna
   res/drawable/ic_launcher_monochrome.png  # siluet putih
@@ -148,6 +149,23 @@ android-app/
 ```
 
 Tidak ada AndroidX, tidak ada Gradle.
+
+## Ikon aplikasi
+
+Ikon digambar oleh `android-app/make_icon.ps1` (System.Drawing), jadi tidak
+butuh file desain:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android-app\make_icon.ps1
+```
+
+Yang dihasilkan: mochi krim gemuk dengan wajah dasai (dua mata besar + mulut
+`ω` + pipi blush) dan daun mint di bahu kiri, di atas latar hijau gelap
+bergradasi. Skrip menulis `mipmap-mdpi..xxxhdpi`, `drawable/ic_launcher.png`,
+serta lapisan `ic_launcher_foreground` + `ic_launcher_monochrome` untuk
+adaptive icon (Material You). Komposisi sudah muat area aman 66dp/108dp,
+jadi tidak terpotong di mask bulat/squircle. Warna latar adaptive ada di
+`res/values/colors.xml` (`ic_launcher_background`).
 
 ## Build
 
