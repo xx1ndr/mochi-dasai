@@ -117,6 +117,14 @@
 #define HAS_BUTTON 1      // 1 kalau sensor sentuh / tombol sudah dipasang
 #define AUTO_ROTATE_MS 0      // 0 = mati (disarankan saat pakai sensor sentuh)
 
+// ---------------- Chronos (BLE, opsional) ----------------
+// 1 = nyambung ke aplikasi Chronos (Play Store, fbiego) lewat Bluetooth BLE.
+// Semua notif/jam/navigasi/cuaca/baterai HP bisa datang dari Chronos.
+// HP pair lewat: Chronos app > Watch > Pair > pilih "Mochi Dasai".
+// Catatan: ESP32-C3 pakai 1 radio untuk WiFi + BLE (coexistence).
+#define HAS_CHRONOS 1
+#define CHRONOS_NAME "Mochi Dasai"
+
 // ---------------- Mood & rasa lapar ----------------
 // Berapa detik sejak terakhir diberi makan sampai mochi jadi lapar.
 // Default 1 jam. Nanti bisa diubah lewat menu / kasih makan.

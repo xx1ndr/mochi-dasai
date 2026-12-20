@@ -32,6 +32,13 @@
 #include <string.h>
 
 #include "../include/config.h"
+
+// ChronosESP32.h harus diinclude SETELAH config.h: HAS_CHRONOS didefinisikan
+// di config.h, jadi #if di bawah baru benar kalau config.h sudah dibaca.
+#if HAS_CHRONOS
+#include <ChronosESP32.h>
+#endif
+
 #include "../include/mood_frames.h"    // 6 set frame: 5 mood + idle (sleepy_3.gif)
 #include "../include/mochi_web_gif.h"  // mi_bef.gif untuk endpoint /mochi.gif
 
@@ -109,13 +116,15 @@ static Note    inbox[INBOX_MAX];
 static uint8_t inboxCount = 0;
 static uint8_t unreadCount = 0;
 
-struct Weather {
+// Nama sengaja beda dari ChronosESP32::Weather supaya tidak tabrakan saat
+// library BLE di-include (WxInfo = cuaca versi mochi).
+struct WxInfo {
   bool     valid;
   float    temp, feels, rh, wind;
   int      code;
   uint32_t updated;
 };
-static Weather wx = {false, NAN, NAN, NAN, NAN, -1, 0};
+static WxInfo wx = {false, NAN, NAN, NAN, NAN, -1, 0};
 static bool     wxFromSerial = false;   // data cuaca dikirim PC lewat kabel USB
 
 // Lokasi untuk cuaca. Urutan prioritas:
@@ -3805,6 +3814,205 @@ static void navTask() {
   }
 }
 
+// ------------------------------------------------------------ Chronos BLE
+#if HAS_CHRONOS
+static ChronosESP32 watch(CHRONOS_NAME);
+static bool chronosReady = false;
+static bool chronosConnected = false;
+static uint32_t chronosLastSeen = 0;
+static char chronosAddr[20] = "";
+static char chronosNavTitle[40] = "";
+static char chronosNavEta[16] = "";
+static char chronosNavSpeed[16] = "";
+
+static uint8_t chronosGuessKind(const char* s) {
+  if (!s || !*s) return NAV_STRAIGHT;
+  String t = String(s); t.toLowerCase();
+  if (t.indexOf("uturn") >= 0 || t.indexOf("u-turn") >= 0 || t.indexOf("putar balik") >= 0) return NAV_UTURN;
+  if (t.indexOf("roundabout") >= 0 || t.indexOf("bundaran") >= 0 || t.indexOf("rotary") >= 0) return NAV_ROUNDABOUT;
+  if (t.indexOf("arriv") >= 0 || t.indexOf("destination") >= 0 || t.indexOf("tiba") >= 0) return NAV_ARRIVE;
+  if (t.indexOf("slight right") >= 0 || t.indexOf("keep right") >= 0) return NAV_SLIGHT_RIGHT;
+  if (t.indexOf("slight left") >= 0 || t.indexOf("keep left") >= 0) return NAV_SLIGHT_LEFT;
+  if (t.indexOf("sharp right") >= 0 || t.indexOf("turn right") >= 0 || t.indexOf("right") >= 0 || t.indexOf("kanan") >= 0) return NAV_RIGHT;
+  if (t.indexOf("sharp left") >= 0 || t.indexOf("turn left") >= 0 || t.indexOf("left") >= 0 || t.indexOf("kiri") >= 0) return NAV_LEFT;
+  return NAV_STRAIGHT;
+}
+
+static void chronosApplyNav() {
+  Navigation n = watch.getNavigation();
+  if (!n.active) {
+    chronosNavTitle[0] = 0; chronosNavEta[0] = 0; chronosNavSpeed[0] = 0;
+    if (!routeActive && nav.valid) {
+      nav.valid = false;
+    }
+    return;
+  }
+  nav.valid = true;
+  nav.at = millis();
+  nav.kind = chronosGuessKind(n.directions.length() ? n.directions.c_str() : n.title.c_str());
+  float dist = 0;
+  char unit[8] = {0};
+  if (sscanf(n.distance.c_str(), "%f %7s", &dist, unit) >= 1) {
+    String u = String(unit); u.toLowerCase();
+    if (u.startsWith("km")) nav.dist = (uint16_t)constrain((int)(dist * 1000.0f), 0, 65535);
+    else nav.dist = (uint16_t)constrain((int)dist, 0, 65535);
+  }
+  const char* road = n.title.length() ? n.title.c_str()
+                   : (n.directions.length() ? n.directions.c_str() : "");
+  sanitize(nav.road, sizeof(nav.road), road);
+  sanitize(chronosNavTitle, sizeof(chronosNavTitle), n.title.c_str());
+  sanitize(chronosNavEta, sizeof(chronosNavEta), n.eta.c_str());
+  sanitize(chronosNavSpeed, sizeof(chronosNavSpeed), n.speed.c_str());
+  if (screen != SCR_EAT && screen != SCR_MOOD && screen != SCR_MENU) screen = SCR_NAV;
+}
+
+static void onChronosConnection(bool state) {
+  chronosConnected = state;
+  if (state) {
+    chronosLastSeen = millis();
+    String addr = watch.getAddress();
+    sanitize(chronosAddr, sizeof(chronosAddr), addr.c_str());
+    Serial.printf("[ble] Chronos tersambung (%s)\n", chronosAddr);
+  } else {
+    Serial.println("[ble] Chronos terputus");
+  }
+}
+
+static void onChronosNotification(Notification n) {
+  chronosLastSeen = millis();
+  const char* app = n.app.length() ? n.app.c_str() : "Chronos";
+  const char* from = n.title.length() ? n.title.c_str() : app;
+  const char* msg = n.message.length() ? n.message.c_str() : "(kosong)";
+  addNotification(app, from, msg);
+  Serial.printf("[ble] notif %s | %s | %s\n", app, from, msg);
+}
+
+static void onChronosRinger(String caller, bool state) {
+  chronosLastSeen = millis();
+  if (state) {
+    char from[48]; sanitize(from, sizeof(from), caller.c_str());
+    addNotification("Telpon", from[0] ? from : "Masuk", "Panggilan masuk");
+  } else {
+    addNotification("Telpon", "Panggilan", "Berakhir / ditolak");
+  }
+}
+
+static void onChronosConfig(Config config, uint32_t a, uint32_t b) {
+  chronosLastSeen = millis();
+  switch (config) {
+    case CF_TIME:
+      if (localNow(nullptr)) {
+        clockSrc = CLOCK_PHONE;
+        Serial.printf("[ble] jam dari Chronos: %s\n", watch.getTimeDate().c_str());
+      }
+      break;
+    case CF_PBAT: {
+      int lvl = (int)constrain((int)b, 0, 100);
+      setPhoneBattery(lvl, (a == 1) || watch.isPhoneCharging());
+      break;
+    }
+    case CF_WEATHER:
+      if (a == 2 && watch.getWeatherCount() > 0) {
+        Weather w = watch.getWeatherAt(0);
+        wx.temp = (float)w.temp;
+        // Peta ikon Chronos -> kode WMO agar wxText() tetap benar.
+        switch (w.icon) {
+          case 0: wx.code = 2;  break;  // partly cloudy
+          case 1: wx.code = 0;  break;  // sunny
+          case 2: wx.code = 71; break;  // snow
+          case 3: wx.code = 61; break;  // rain
+          case 4: wx.code = 3;  break;  // cloudy
+          case 5: wx.code = 95; break;  // tornado/extreme
+          case 6: wx.code = 45; break;  // wind -> kabut/angin
+          case 7: wx.code = 45; break;  // haze/fog
+          default: wx.code = 0; break;
+        }
+        wx.rh = 0; // struct Chronos Weather tidak kirim humidity
+        wx.valid = true;
+        wx.updated = millis();
+        Serial.printf("[ble] cuaca dari Chronos: %dC icon=%d\n", w.temp, w.icon);
+      }
+      break;
+    case CF_NAV_DATA:
+    case CF_NAV_ICON:
+      chronosApplyNav();
+      break;
+    case CF_FIND:
+      screen = SCR_FACE;
+      for (int i = 0; i < 3; ++i) {
+        oled.clearBuffer();
+        oled.setFont(u8g2_font_6x10_tf);
+        oled.drawStr(18, 28, "HP MENCARI...");
+        oled.drawStr(14, 44, "Mochi Dasai di sini");
+        oled.sendBuffer();
+        delay(350);
+        oled.clearBuffer();
+        oled.sendBuffer();
+        delay(150);
+      }
+      break;
+    case CF_CAMERA:
+      Serial.printf("[ble] camera %s\n", b ? "ready" : "off");
+      break;
+    case CF_MUSIC:
+      // a: 0=state, 1=judul, 2=artis, 3=info app. Semua perlu diterima.
+      {
+        MusicInfo mi = watch.getMusicInfo();
+        bool changed = false;
+        if (mi.title.length()) {
+          sanitize(spTitle, sizeof(spTitle), mi.title.c_str());
+          changed = true;
+        }
+        if (mi.artist.length()) sanitize(spArtist, sizeof(spArtist), mi.artist.c_str());
+        spPlaying = (b == 1);
+        spHaveTrack = spTitle[0] != 0;
+        spFromUsb = true;        // tandai sumber eksternal (HP/Chronos)
+        spUsbAt = millis();
+        spUpdated = millis();
+        spProgress = 0;
+        spDuration = 0;
+        if (changed && screen != SCR_EAT && screen != SCR_MOOD && screen != SCR_MENU) {
+          screen = SCR_SPOTIFY;
+        }
+        Serial.printf("[ble] music %s: %s - %s\n", spPlaying ? "play" : "pause", spArtist, spTitle);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static void setupChronos() {
+  if (!HAS_CHRONOS) return;
+  watch.setConnectionCallback(onChronosConnection);
+  watch.setNotificationCallback(onChronosNotification);
+  watch.setRingerCallback(onChronosRinger);
+  watch.setConfigurationCallback(onChronosConfig);
+  watch.begin();
+  watch.set24Hour(true);
+  watch.setBattery(80, false);
+  chronosReady = true;
+  Serial.printf("[ble] Chronos siap, nama: %s\n", CHRONOS_NAME);
+  Serial.println("[ble] Pair: Chronos app > Watch > Pair > pilih \"Mochi Dasai\"");
+}
+
+static void chronosTask() {
+  if (!chronosReady) return;
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if (now - last < 50) return;
+  last = now;
+  watch.loop();
+
+  static uint32_t lastBatt = 0;
+  if (now - lastBatt > 60000) {
+    lastBatt = now;
+    int lvl = (hwBatt >= 0) ? hwBatt : (phoneBatt >= 0 ? phoneBatt : 50);
+    watch.setBattery((uint8_t)constrain(lvl, 0, 100), hwCharging);
+  }
+}
+#endif
+
 static void setupWeb() {
   web.on("/", HTTP_GET, []() { web.send_P(200, "text/html", PAGE_HTML); });
   web.on("/maps", HTTP_GET, []() { web.send_P(200, "text/html", MAP_HTML); });
@@ -4433,6 +4641,14 @@ static void setupWeb() {
     doc["nav_dist"] = navActive() ? nav.dist : 0;
     doc["route_active"] = routeActive;
     doc["route_total"]  = routeTotal;
+#if HAS_CHRONOS
+    doc["chronos"] = chronosReady;
+    doc["chronos_connected"] = chronosConnected;
+    doc["chronos_addr"] = chronosAddr;
+    doc["chronos_nav_title"] = chronosNavTitle;
+    doc["chronos_nav_eta"] = chronosNavEta;
+    doc["chronos_nav_speed"] = chronosNavSpeed;
+#endif
 
     // Kunci "gps" dipertahankan supaya halaman lama tetap jalan, tetapi
     // datanya sekarang berasal dari HP/web/IP (tidak ada modul GPS).
@@ -4664,6 +4880,10 @@ void setup() {
 
   setupWeb();
 
+#if HAS_CHRONOS
+  setupChronos();
+#endif
+
   // Task terpisah supaya TLS Telegram/Spotify tidak memblokir webserver/OLED.
   // Prioritas lebih rendah dari loopTask Arduino (1) di ESP32-C3 single-core,
   // supaya web.handleClient() di loop() tetap responsif saat TLS sibuk.
@@ -4709,6 +4929,9 @@ void loop() {
   }
   timeTask();
   updateHunger();
+#if HAS_CHRONOS
+  chronosTask();
+#endif
   // geoIpTask/weatherTask sudah dipindah ke networkPollingTask supaya fetch
   // HTTPS tidak memblokir loop() dan halaman web tetap cepat.
   web.handleClient();

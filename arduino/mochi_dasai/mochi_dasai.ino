@@ -22,4 +22,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 
+// Library BLE Chronos (juga menarik NimBLE-Arduino + ESP32Time).
+#include <ChronosESP32.h>
+
 #include "../../src/main.cpp"

@@ -918,3 +918,36 @@ http://192.168.4.1/nav?kind=left&dist=200&road=Jl.%20Sudirman
 Selama rute aktif (30 menit sejak kiriman terakhir) layar tidak ikut pindah
 otomatis, jadi panah belokan tetap kelihatan. Mode kompas juga memperbarui
 `nav.at` tiap detik supaya tidak kedaluwarsa selama posisi masih dikirim.
+
+---
+
+## Chronos dari Play Store (BLE, opsional)
+
+Firmware bisa menerima **semua data dari aplikasi Chronos** (fbiego) lewat
+Bluetooth BLE. Aktifkan dengan `HAS_CHRONOS 1` di `include/config.h`; nama
+perangkat BLE default `Mochi Dasai` (`CHRONOS_NAME`).
+
+Cara pairing:
+
+1. Nyalakan Bluetooth HP, install Chronos dari Play Store.
+2. Di Chronos buka **Watch / Pair / Search**, pilih **Mochi Dasai**.
+3. Izinkan akses notifikasi saat diminta agar notif bisa diteruskan.
+
+Data yang diterima Chronos:
+
+| Data | Tampilan di mochi |
+|---|---|
+| Jam | `clock_src` jadi `hp` (jam tidak perlu NTP/hotspot) |
+| Notifikasi & panggilan | masuk layar Notif (app / pengirim / pesan) |
+| Navigasi (Maps / OsmAnd) | panah belokan, jarak, nama jalan di layar Navigasi |
+| Cuaca | layar Cuaca (kode ikon Chronos dipetakan ke kode cuaca mochi) |
+| Baterai HP | layar Monitor HP |
+| Musik | layar Spotify / Now playing |
+| Find watch | OLED menampilkan "HP MENCARI..." |
+
+Status sambungan bisa dicek di `/api/status`: `chronos`, `chronos_connected`,
+`chronos_addr`.
+
+Catatan: ESP32-C3 memakai **satu radio** untuk WiFi dan BLE. Hotspot/web mochi
+tetap berjalan, tetapi stabilitas coexistence WiFi+BLE perlu diuji di perangkat
+(asal data tetap bisa diambil dari web/APK bila BLE sedang terganggu).
