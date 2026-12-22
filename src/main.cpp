@@ -164,6 +164,10 @@ struct NavStep {
 };
 static NavStep nav = {false, NAV_STRAIGHT, 0, "", 0};
 static const uint32_t NAV_TTL_MS = 30UL * 60UL * 1000UL;  // 30 menit (dulu 5 menit)
+// Info nav dari Chronos (diisi saat BLE aktif).
+static char chronosNavTitle[40] = "";
+static char chronosNavEta[16] = "";
+static char chronosNavSpeed[16] = "";
 
 // Rute otomatis: petunjuk diambil dari OSRM, maju mengikuti posisi HP/web/IP.
 struct RouteStep {
@@ -1941,55 +1945,97 @@ static bool navActive() {
 }
 
 static void drawNav() {
-  char b[40];
+  char b[48];
   bool pos = havePhonePos();
 
   if (navActive()) {
-    // ---- mode navigasi: panah besar + jarak + nama jalan
-    oled.setFont(u8g2_font_6x10_tf);
-    oled.drawStr(0, 10, navText(nav.kind));
+    // Header
+    oled.setFont(u8g2_font_5x7_tf);
+    oled.drawStr(0, 7, "NAVIGASI");
+#if HAS_CHRONOS
+    if (chronosNavEta[0]) {
+      int ew = oled.getUTF8Width(chronosNavEta);
+      oled.drawStr(127 - ew, 7, chronosNavEta);
+    } else
+#endif
+    {
+      const char* src = pos ? wxSource() : "-";
+      int sw = oled.getUTF8Width(src);
+      oled.drawStr(127 - sw, 7, src);
+    }
+    oled.drawHLine(0, 9, 128);
 
+    // Ikon belokan kiri
+    drawTurnIcon(20, 38, nav.kind);
+
+    // Jarak besar
     if (nav.dist >= 1000)
       snprintf(b, sizeof(b), "%.1f", nav.dist / 1000.0f);
     else
       snprintf(b, sizeof(b), "%u", (unsigned)nav.dist);
+    oled.setFont(u8g2_font_logisoso20_tn);
+    int dw = oled.getStrWidth(b);
+    int dx = 48;
+    oled.drawStr(dx, 36, b);
 
-    oled.setFont(u8g2_font_logisoso24_tn);
-    int w = oled.getStrWidth(b);
-    oled.drawStr(127 - w, 40, b);
-
+    // Unit
     const char* unit = nav.dist >= 1000 ? "km" : "m";
     oled.setFont(u8g2_font_6x10_tf);
-    oled.drawStr(127 - w - 2 - oled.getStrWidth(unit), 40, unit);
+    oled.drawStr(dx + dw + 3, 25, unit);
 
-    drawTurnIcon(22, 42, nav.kind);
+    // Arah/manuver
+    drawTrunc(48, 47, navText(nav.kind), 13);
 
+    // Nama jalan / tujuan
     oled.setFont(u8g2_font_5x7_tf);
-    drawTrunc(48, 54, nav.road, 13);
+    const char* road = nav.road[0] ? nav.road
+#if HAS_CHRONOS
+                     : (chronosNavTitle[0] ? chronosNavTitle : "ikut arah panah");
+#else
+                     : "ikut arah panah";
+#endif
+    drawTrunc(0, 57, road, 21);
 
-    snprintf(b, sizeof(b), "lokasi: %s", pos ? wxSource() : "-");
-    oled.drawStr(48, 63, b);
+    // Footer: kecepatan Chronos atau status rute
+#if HAS_CHRONOS
+    if (chronosNavSpeed[0]) {
+      drawTrunc(0, 64, chronosNavSpeed, 10);
+      const char* r = routeActive ? "rute aktif" : "chronos";
+      oled.drawStr(127 - oled.getUTF8Width(r), 64, r);
+    } else
+#endif
+    {
+      const char* r = routeActive ? "rute aktif" : (pos ? "siap navigasi" : "butuh lokasi HP");
+      oled.drawStr(0, 64, r);
+    }
     return;
   }
 
-  oled.setFont(u8g2_font_6x10_tf);
-  oled.drawStr(0, 9, "LOKASI");
-  const char* st = pos ? wxSource() : "kosong";
-  oled.drawStr(127 - oled.getStrWidth(st), 9, st);
-
+  // ---- mode standby: belum ada navigasi aktif
   oled.setFont(u8g2_font_5x7_tf);
+  oled.drawStr(0, 7, "NAVIGASI");
+  const char* st = pos ? wxSource() : "kosong";
+  oled.drawStr(127 - oled.getUTF8Width(st), 7, st);
+  oled.drawHLine(0, 9, 128);
+
+  oled.setFont(u8g2_font_6x10_tf);
   if (pos) {
-    snprintf(b, sizeof(b), "%.5f", wxLat);
-    oled.drawStr(0, 30, b);
-    snprintf(b, sizeof(b), "%.5f", wxLon);
-    oled.drawStr(0, 40, b);
-    oled.drawStr(0, 53, "dari HP/web/IP (tanpa GPS)");
+    oled.drawStr(0, 24, "Lokasi siap");
+    oled.setFont(u8g2_font_5x7_tf);
+    snprintf(b, sizeof(b), "Lat  %.5f", wxLat);
+    oled.drawStr(0, 36, b);
+    snprintf(b, sizeof(b), "Lon  %.5f", wxLon);
+    oled.drawStr(0, 45, b);
+    snprintf(b, sizeof(b), "Sumber: %s", wxSource());
+    oled.drawStr(0, 55, b);
   } else {
-    oled.drawStr(0, 30, "belum ada lokasi");
-    oled.drawStr(0, 40, "buka webHP, kirim lokasi");
-    oled.drawStr(0, 53, "Lokasi HP / IP / manual");
+    oled.drawStr(0, 24, "Belum ada lokasi");
+    oled.setFont(u8g2_font_5x7_tf);
+    oled.drawStr(0, 38, "Kirim lokasi dari HP/web");
+    oled.drawStr(0, 48, "atau mulai navigasi Maps");
   }
-  oled.drawStr(0, 63, "rute: /goto?lat=&lon=");
+  oled.setFont(u8g2_font_5x7_tf);
+  oled.drawStr(0, 64, routeActive ? "rute aktif" : "buka /maps di HP");
 }
 
 static void drawWx() {
@@ -2214,40 +2260,38 @@ static void drawSpotify() {
   bool playing = spIsPlaying();
   const char* src = spFromUsb ? "USB" : "wifi";
 
-  // Header seragam untuk semua keadaan: titik, label, sumber, status putar.
   auto header = [&](const char* right, bool showState) {
-    oled.drawDisc(2, 4, 2);
     oled.setFont(u8g2_font_5x7_tf);
-    oled.drawStr(7, 8, "SPOTIFY");
-    int rw = oled.getUTF8Width(right);
-    oled.drawStr(127 - rw, 8, right);
+    oled.drawStr(0, 7, "MUSIK");
     if (showState) {
-      int sx = 127 - rw - 10;
+      int iconX = 34;
       if (playing) {
-        oled.drawTriangle(sx, 2, sx, 8, sx + 5, 5);
+        oled.drawTriangle(iconX, 1, iconX, 7, iconX + 5, 4);
       } else {
-        oled.drawBox(sx, 2, 2, 6);
-        oled.drawBox(sx + 4, 2, 2, 6);
+        oled.drawBox(iconX, 1, 2, 6);
+        oled.drawBox(iconX + 4, 1, 2, 6);
       }
     }
-    oled.drawHLine(0, 10, 128);
+    int rw = oled.getUTF8Width(right);
+    oled.drawStr(127 - rw, 7, right);
+    oled.drawHLine(0, 9, 128);
   };
 
-  // ---- belum ada kredensial: arahkan ke alamat web yang sedang aktif
+  // ---- belum ada sumber lagu
   if (!spotifyConfigured() && !spHaveTrack) {
     header("off", false);
     oled.setFont(u8g2_font_6x10_tf);
-    const char* a = "Spotify belum aktif";
-    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 32, a);
+    const char* a = "Belum ada musik";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 30, a);
     oled.setFont(u8g2_font_5x7_tf);
-    const char* b = "buka web lalu login";
-    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 45, b);
+    const char* b = "Play dari Spotify/Chronos";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 44, b);
     char alamat[40];
     snprintf(alamat, sizeof(alamat), "http://%s",
              WiFi.status() == WL_CONNECTED
                ? WiFi.localIP().toString().c_str()
                : WiFi.softAPIP().toString().c_str());
-    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 59, alamat);
+    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 60, alamat);
     return;
   }
 
@@ -2255,41 +2299,43 @@ static void drawSpotify() {
   if (!spHaveTrack) {
     header(src, true);
     oled.setFont(u8g2_font_6x10_tf);
-    const char* a = "Belum ada lagu";
-    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 33, a);
+    const char* a = "Tidak ada lagu";
+    oled.drawStr((128 - oled.getUTF8Width(a)) / 2, 30, a);
     oled.setFont(u8g2_font_5x7_tf);
-    const char* b = "Buka Spotify, lalu play";
-    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 47, b);
-    char alamat[40];
-    snprintf(alamat, sizeof(alamat), "web http://%s",
-             WiFi.status() == WL_CONNECTED
-               ? WiFi.localIP().toString().c_str()
-               : WiFi.softAPIP().toString().c_str());
-    oled.drawStr((128 - oled.getUTF8Width(alamat)) / 2, 61, alamat);
+    const char* b = playing ? "Sedang memutar..." : "Putar lagu dari HP";
+    oled.drawStr((128 - oled.getUTF8Width(b)) / 2, 44, b);
+    const char* c = "Chronos / Spotify";
+    oled.drawStr((128 - oled.getUTF8Width(c)) / 2, 60, c);
     return;
   }
 
-  // ---- judul (1-2 baris) + artis, memakai lebar penuh tanpa cover
+  header(src, true);
+
+  // Judul + artis
   oled.setFont(u8g2_font_helvB08_tf);
   char l1[64], l2[64];
-  splitWrap(spTitle, 126, l1, sizeof(l1), l2, sizeof(l2));
+  splitWrap(spTitle, 124, l1, sizeof(l1), l2, sizeof(l2));
   if (l2[0]) {
-    oled.drawStr(1, 22, l1);
-    oled.drawStr(1, 33, l2);
+    oled.drawStr(0, 22, l1);
+    oled.drawStr(0, 33, l2);
     oled.setFont(u8g2_font_5x7_tf);
-    drawFit(1, 45, spArtist, 126);
+    drawFit(0, 44, spArtist[0] ? spArtist : "Artis tidak diketahui", 126);
   } else {
-    oled.drawStr(1, 29, l1);
+    oled.drawStr(0, 27, l1);
     oled.setFont(u8g2_font_5x7_tf);
-    drawFit(1, 43, spArtist, 126);
+    drawFit(0, 41, spArtist[0] ? spArtist : "Artis tidak diketahui", 126);
   }
 
-  // ---- progress bar tipis + waktu + status
+  // Progress bar + waktu
   uint32_t pos = spPositionMs();
-  oled.drawRFrame(0, 52, 128, 4, 2);
-  int fill = spDuration ? (int)(126UL * pos / spDuration) : 0;
-  if (fill > 126) fill = 126;
-  if (fill > 0) oled.drawRBox(1, 53, fill, 2, 1);
+  const int barX = 0;
+  const int barY = 50;
+  const int barW = 128;
+  oled.drawFrame(barX, barY, barW, 4);
+  int fill = spDuration ? (int)((long)(barW - 4) * (long)pos / (long)spDuration) : 0;
+  if (fill < 0) fill = 0;
+  if (fill > barW - 4) fill = barW - 4;
+  if (fill > 0) oled.drawBox(barX + 2, barY + 1, fill, 2);
 
   auto fmt = [](uint32_t ms, char* out, size_t n) {
     uint32_t s = ms / 1000;
@@ -2297,21 +2343,17 @@ static void drawSpotify() {
   };
   char elapsed[12], total[12];
   fmt(pos, elapsed, sizeof(elapsed));
-  fmt(spDuration, total, sizeof(total));
-  oled.drawStr(0, 63, elapsed);
-  oled.drawStr(127 - oled.getUTF8Width(total), 63, total);
+  if (spDuration) fmt(spDuration, total, sizeof(total));
+  else snprintf(total, sizeof(total), "--:--");
 
-  if (playing) {
-    uint32_t t = millis();
-    for (int i = 0; i < 5; ++i) {
-      float v = sinf(t / 220.0f + i * 0.9f);
-      int hgt = 2 + (int)((v + 1.0f) * 2.5f);
-      oled.drawBox(57 + i * 4, 63 - hgt, 2, hgt);
-    }
-  } else {
-    const char* p = "dijeda";
-    oled.drawStr((128 - oled.getUTF8Width(p)) / 2, 63, p);
-  }
+  oled.setFont(u8g2_font_5x7_tf);
+  oled.drawStr(0, 63, elapsed);
+  int tw = oled.getUTF8Width(total);
+  oled.drawStr(127 - tw, 63, total);
+
+  const char* mid = playing ? "PLAY" : "PAUSE";
+  int mw = oled.getUTF8Width(mid);
+  oled.drawStr((128 - mw) / 2, 63, mid);
 }
 
 // ------------------------------------------------------------ lirik
@@ -3821,9 +3863,6 @@ static bool chronosReady = false;
 static bool chronosConnected = false;
 static uint32_t chronosLastSeen = 0;
 static char chronosAddr[20] = "";
-static char chronosNavTitle[40] = "";
-static char chronosNavEta[16] = "";
-static char chronosNavSpeed[16] = "";
 
 static uint8_t chronosGuessKind(const char* s) {
   if (!s || !*s) return NAV_STRAIGHT;
@@ -3938,18 +3977,10 @@ static void onChronosConfig(Config config, uint32_t a, uint32_t b) {
       chronosApplyNav();
       break;
     case CF_FIND:
-      screen = SCR_FACE;
-      for (int i = 0; i < 3; ++i) {
-        oled.clearBuffer();
-        oled.setFont(u8g2_font_6x10_tf);
-        oled.drawStr(18, 28, "HP MENCARI...");
-        oled.drawStr(14, 44, "Mochi Dasai di sini");
-        oled.sendBuffer();
-        delay(350);
-        oled.clearBuffer();
-        oled.sendBuffer();
-        delay(150);
-      }
+      // Tombol "Find device" di Chronos dipakai untuk buka/tutup menu OLED.
+      if (screen == SCR_MENU) goFace();
+      else openMenu();
+      Serial.println("[ble] Chronos: buka menu");
       break;
     case CF_CAMERA:
       Serial.printf("[ble] camera %s\n", b ? "ready" : "off");
